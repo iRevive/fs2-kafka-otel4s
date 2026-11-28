@@ -290,8 +290,6 @@ object TracedKafkaConsumer {
       override val underlying: KafkaConsumer[F, K, V]
   ) extends TracedKafkaConsumer[F, K, V] {
 
-    private implicit val parallel: Parallel[F] = spawn.parallelForGenSpawn[F, Throwable]
-
     override val spans: ConsumerSpans[F] = ConsumerSpans.noop[F]
 
     override def consumeChunkTraced(chunkProcessor: Chunk[ConsumerRecord[K, V]] => F[CommitNow]): F[Nothing] =
