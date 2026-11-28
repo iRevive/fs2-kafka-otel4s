@@ -192,7 +192,9 @@ spans.receiveCommittable(records)(effect)     receive          withReceiveSpanSe
   </span><span class="identifier">spans</span><span>.</span><span class="identifier">produce</span><span>(</span><span class="identifier">records</span><span>)(</span><span class="identifier">send</span><span>).</span><span class="identifier">flatten</span><span>
 }</span></code></pre>
         <p>The callback must publish the records it receives, including injected headers.
-        Use <code>.flatten</code> to submit records and wait for acknowledgment. Skipping acknowledgment leaves the send span open.</p>
+        Use <code>.flatten</code> to submit records and wait for acknowledgment. Skipping acknowledgment leaves the send span open.
+        For nonempty input, acknowledgment runs with the context captured before sending, including baggage and custom values,
+        even if send spans are disabled. See <a href="../getting-started/configuration.html#producer-acknowledgment">Producer acknowledgment</a>.</p>
         <p>A handle accepts different key and value types at each call. It uses the same configuration as the producer adapter.
         You handle transactions.</p>
         <p><code>tracedProducer.spans</code> uses the bound producer’s metadata. To supply metadata separately, use:</p>

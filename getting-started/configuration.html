@@ -101,6 +101,7 @@
     <li class="level1 nav-leaf"><a href="#process-span-relationships">Process span relationships</a></li>
     <li class="level1 nav-leaf"><a href="#custom-message-keys">Custom message keys</a></li>
     <li class="level1 nav-leaf"><a href="#resource-binding-and-tracer-reuse">Resource binding and tracer reuse</a></li>
+    <li class="level1 nav-leaf"><a href="#producer-acknowledgment">Producer acknowledgment</a></li>
   </ul>
 
   <p class="footer"></p>
@@ -225,11 +226,12 @@
         <pre><code class="nohighlight"><span class="keyword">import</span><span> </span><span class="identifier">cats</span><span>.</span><span class="identifier">effect</span><span>.</span><span class="type-name">Resource</span><span>
 </span><span class="keyword">import</span><span> </span><span class="identifier">fs2</span><span>.</span><span class="identifier">kafka</span><span>.{</span><span class="type-name">ConsumerSettings</span><span>, </span><span class="type-name">KafkaConsumer</span><span>, </span><span class="type-name">KafkaProducer</span><span>, </span><span class="type-name">ProducerSettings</span><span>}
 </span><span class="keyword">import</span><span> </span><span class="identifier">fs2</span><span>.</span><span class="identifier">kafka</span><span>.</span><span class="identifier">otel4s</span><span>.</span><span class="identifier">trace</span><span>.</span><span class="type-name">TracedKafkaConsumer</span><span>
+</span><span class="keyword">import</span><span> </span><span class="identifier">org</span><span>.</span><span class="identifier">typelevel</span><span>.</span><span class="identifier">otel4s</span><span>.</span><span class="identifier">context</span><span>.</span><span class="type-name">ContextManager</span><span>
 </span><span class="keyword">import</span><span> </span><span class="identifier">org</span><span>.</span><span class="identifier">typelevel</span><span>.</span><span class="identifier">otel4s</span><span>.</span><span class="identifier">trace</span><span>.</span><span class="type-name">TracerProvider</span><span>
 
 </span><span class="keyword">def</span><span> </span><span class="declaration-name">createTracedProducer</span><span>(
     </span><span class="identifier">producerSettings</span><span>: </span><span class="type-name">ProducerSettings</span><span>[</span><span class="type-name">IO</span><span>, </span><span class="type-name">String</span><span>, </span><span class="type-name">String</span><span>]
-)(</span><span class="keyword">implicit</span><span> </span><span class="identifier">tracerProvider</span><span>: </span><span class="type-name">TracerProvider</span><span>[</span><span class="type-name">IO</span><span>]): </span><span class="type-name">Resource</span><span>[</span><span class="type-name">IO</span><span>, </span><span class="type-name">TracedKafkaProducer</span><span>[</span><span class="type-name">IO</span><span>, </span><span class="type-name">String</span><span>, </span><span class="type-name">String</span><span>]] =
+)(</span><span class="keyword">implicit</span><span> </span><span class="identifier">contextManager</span><span>: </span><span class="type-name">ContextManager</span><span>[</span><span class="type-name">IO</span><span>], </span><span class="identifier">tracerProvider</span><span>: </span><span class="type-name">TracerProvider</span><span>[</span><span class="type-name">IO</span><span>]): </span><span class="type-name">Resource</span><span>[</span><span class="type-name">IO</span><span>, </span><span class="type-name">TracedKafkaProducer</span><span>[</span><span class="type-name">IO</span><span>, </span><span class="type-name">String</span><span>, </span><span class="type-name">String</span><span>]] =
   </span><span class="keyword">for</span><span> {
     </span><span class="identifier">kafkaTracer</span><span> &lt;- </span><span class="type-name">KafkaTracer</span><span>.</span><span class="identifier">resource</span><span>[</span><span class="type-name">IO</span><span>](</span><span class="identifier">tracerConfig</span><span>)
     </span><span class="identifier">producer</span><span> &lt;- </span><span class="type-name">KafkaProducer</span><span>.</span><span class="identifier">resource</span><span>[</span><span class="type-name">IO</span><span>, </span><span class="type-name">String</span><span>, </span><span class="type-name">String</span><span>](</span><span class="identifier">producerSettings</span><span>)
@@ -237,7 +239,7 @@
 
 </span><span class="keyword">def</span><span> </span><span class="declaration-name">createTracedConsumer</span><span>(
     </span><span class="identifier">consumerSettings</span><span>: </span><span class="type-name">ConsumerSettings</span><span>[</span><span class="type-name">IO</span><span>, </span><span class="type-name">String</span><span>, </span><span class="type-name">String</span><span>]
-)(</span><span class="keyword">implicit</span><span> </span><span class="identifier">tracerProvider</span><span>: </span><span class="type-name">TracerProvider</span><span>[</span><span class="type-name">IO</span><span>]): </span><span class="type-name">Resource</span><span>[</span><span class="type-name">IO</span><span>, </span><span class="type-name">TracedKafkaConsumer</span><span>[</span><span class="type-name">IO</span><span>, </span><span class="type-name">String</span><span>, </span><span class="type-name">String</span><span>]] =
+)(</span><span class="keyword">implicit</span><span> </span><span class="identifier">contextManager</span><span>: </span><span class="type-name">ContextManager</span><span>[</span><span class="type-name">IO</span><span>], </span><span class="identifier">tracerProvider</span><span>: </span><span class="type-name">TracerProvider</span><span>[</span><span class="type-name">IO</span><span>]): </span><span class="type-name">Resource</span><span>[</span><span class="type-name">IO</span><span>, </span><span class="type-name">TracedKafkaConsumer</span><span>[</span><span class="type-name">IO</span><span>, </span><span class="type-name">String</span><span>, </span><span class="type-name">String</span><span>]] =
   </span><span class="keyword">for</span><span> {
     </span><span class="identifier">kafkaTracer</span><span> &lt;- </span><span class="type-name">KafkaTracer</span><span>.</span><span class="identifier">resource</span><span>[</span><span class="type-name">IO</span><span>](</span><span class="identifier">tracerConfig</span><span>)
     </span><span class="identifier">consumer</span><span> &lt;- </span><span class="type-name">KafkaConsumer</span><span>.</span><span class="identifier">resource</span><span>[</span><span class="type-name">IO</span><span>, </span><span class="type-name">String</span><span>, </span><span class="type-name">String</span><span>](</span><span class="identifier">consumerSettings</span><span>)
@@ -264,6 +266,21 @@
         <p>For commits, use metadata from the consumer that produced the offsets. Use <code>ConsumerMetadata(None, None)</code>
         when its identity is unavailable.</p>
         <p>The commit batching method requires <code>Temporal</code> for timed flushes and derives <code>Parallel</code> internally for separate committers.</p>
+        
+        <h2 id="producer-acknowledgment" class="section"><a class="anchor-link left" href="#producer-acknowledgment"><i class="icofont-laika link">&#xef71;</i></a>Producer acknowledgment</h2>
+        <p><code>KafkaTracer.create</code>, <code>KafkaTracer.resource</code>, and <code>.traced(config)</code> require an implicit
+        <code>ContextManager[F]</code> and <code>TracerProvider[F]</code>. Get both from the same otel4s instance:</p>
+        <pre class="keep-together pdf epub"><code class="nohighlight"><span class="keyword">implicit</span><span> </span><span class="keyword">val</span><span> </span><span class="identifier">tracerProvider</span><span>: </span><span class="type-name">TracerProvider</span><span>[</span><span class="type-name">IO</span><span>] = </span><span class="identifier">otel4s</span><span>.</span><span class="identifier">tracerProvider</span><span>
+</span><span class="keyword">implicit</span><span> </span><span class="keyword">val</span><span> </span><span class="identifier">contextManager</span><span>: </span><span class="type-name">ContextManager</span><span>[</span><span class="type-name">IO</span><span>] = </span><span class="identifier">otel4s</span><span>.</span><span class="identifier">contextManager</span></code></pre>
+        <p>For nonempty input, the producer captures the current context before sending records.
+        Acknowledgment and its finalizers run with that context: the send span, if enabled,
+        baggage, and custom values. This works even if acknowledgment runs later in another
+        fiber. Each submission keeps its own context, and the caller&#39;s context is restored
+        after success, failure, or cancellation.</p>
+        <p>The same rules apply to <code>ProducerSpans</code> and when send spans are disabled. Empty inputs
+        and no-op handles skip context capture.</p>
+        <p>Context capture leaves header propagation and application span lifetimes unchanged.
+        Run the returned acknowledgment effect, usually with <code>.flatten</code>, to finish the send span.</p>
 
         
 <hr class="footer-rule"/>
