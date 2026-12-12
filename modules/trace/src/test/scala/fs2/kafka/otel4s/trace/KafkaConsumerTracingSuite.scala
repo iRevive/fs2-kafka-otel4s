@@ -223,9 +223,9 @@ final class KafkaConsumerTracingSuite extends KafkaTracingTestSupport {
         assertExpected(
           finished,
           TraceForestExpectation.unordered(
-            root(SpanExpectation.client("poll topic").scopeName("fs2.kafka").status(StatusExpectation.error)),
+            root(SpanExpectation.client("poll topic").scopeName("fs2.kafka").status(StatusExpectation.unset)),
             root(SpanExpectation.consumer("process topic").scopeName("fs2.kafka").status(StatusExpectation.error)),
-            root(SpanExpectation.client("poll topic").scopeName("fs2.kafka").status(StatusExpectation.error)),
+            root(SpanExpectation.client("poll topic").scopeName("fs2.kafka").status(StatusExpectation.unset)),
             root(SpanExpectation.consumer("process topic").scopeName("fs2.kafka").status(StatusExpectation.error))
           )
         )

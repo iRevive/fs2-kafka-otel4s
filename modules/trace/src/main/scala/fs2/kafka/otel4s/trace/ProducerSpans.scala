@@ -16,17 +16,15 @@
 
 package fs2.kafka.otel4s.trace
 
-import cats.effect.Concurrent
+import cats.effect.{Clock, Concurrent, Resource}
 import cats.syntax.all._
 import fs2.kafka._
-import fs2.kafka.otel4s.internal.{OperationLifecycle, OperationScope}
+import fs2.kafka.otel4s.internal._
 import fs2.kafka.otel4s.trace.instances._
-import fs2.kafka.otel4s.trace.internal.Semconv
+import fs2.kafka.otel4s.trace.internal.{Semconv, TraceOperation}
 import org.typelevel.otel4s.context.ContextManager
 import org.typelevel.otel4s.Attributes
 import org.typelevel.otel4s.trace._
-
-import scala.util.chaining._
 
 /** Configured producer tracing operations independent of a live Kafka producer.
   *
@@ -65,10 +63,12 @@ sealed trait ProducerSpans[F[_]] {
 
 private[trace] object ProducerSpans {
 
-  def apply[F[_]: Concurrent: Tracer: ContextManager](
+  def apply[F[_]: Concurrent: Clock: Tracer: ContextManager](
       metadata: ProducerMetadata.Provider[F],
-      config: KafkaTracer.Config
-  ): Impl[F] = new Impl(metadata, config)
+      config: KafkaTracer.Config,
+      observation: KafkaObservation[F],
+      tracingEnabled: Boolean
+  ): Impl[F] = new Impl(metadata, config, observation, tracingEnabled)
 
   def noop[F[_]]: ProducerSpans[F] = new Noop[F]
 
@@ -78,9 +78,11 @@ private[trace] object ProducerSpans {
     ): F[F[ProducerResult[K, V]]] = send(records)
   }
 
-  private[trace] final class Impl[F[_]: Concurrent: Tracer: ContextManager](
+  private[trace] final class Impl[F[_]: Concurrent: Clock: Tracer: ContextManager](
       metadata: ProducerMetadata.Provider[F],
-      config: KafkaTracer.Config
+      config: KafkaTracer.Config,
+      observation: KafkaObservation[F],
+      tracingEnabled: Boolean
   ) extends ProducerSpans[F] {
 
     private[trace] def injectHeaders[K, V](record: ProducerRecord[K, V]): F[ProducerRecord[K, V]] =
@@ -101,47 +103,56 @@ private[trace] object ProducerSpans {
     override def produce[K: KafkaMessageKey, V](records: ProducerRecords[K, V])(
         send: ProducerRecords[K, V] => F[F[ProducerResult[K, V]]]
     ): F[F[ProducerResult[K, V]]] =
-      if (records.isEmpty) {
-        send(records)
-      } else {
+      if (records.isEmpty) send(records)
+      else if (!tracingEnabled) {
+        if (!observation.enabled(KafkaOperation.Send)) send(records)
+        else
+          OperationLifecycle.deferred(
+            OperationObserver.resource(
+              observation.observer[ProducerResult[K, V]](KafkaOperation.Send, KafkaRecordMetadata.producer(records))
+            )
+          )(send(records))
+      } else
         metadata.get.flatMap { resolved =>
-          val clientId = resolved.clientId
-          prepareBatch(records, clientId).flatMap { prepared =>
-            val spanContext = Semconv.sendSpanContext(prepared.records, clientId)
-            val spanSetup = config.sendSpanSetup(spanContext)
-
-            spanSetup.fold(ContextManager[F].captureScope.flatMap { restore =>
-              producePrepared(prepared)(send).map(await => restore(await))
-            }) { setup =>
-              val span = Tracer[F]
-                .spanBuilder(setup.spanName)
-                .withSpanKind(prepared.sendKind)
-                .withFinalizationStrategy(setup.finalizationStrategy)
-                .addAttributes(
-                  Semconv.sendAttributes(spanContext, prepared.records) ++
-                    config.constAttributes ++
-                    setup.attributes
+          prepareBatch(records, resolved.clientId).flatMap { prepared =>
+            val context = Semconv.sendSpanContext(prepared.records, resolved.clientId)
+            val setup = config.sendSpanSetup(context)
+            val metricObserver =
+              observation.observer[ProducerResult[K, V]](KafkaOperation.Send, KafkaRecordMetadata.producer(records))
+            setup match {
+              case None if !observation.enabled(KafkaOperation.Send) =>
+                ContextManager[F].captureScope.flatMap(restore => producePrepared(prepared)(send).map(restore(_)))
+              case None =>
+                val scoped = new OperationObserver[F, ProducerResult[K, V]] {
+                  def start(time: OperationStart): Resource[F, ObservedOperation[F, ProducerResult[K, V]]] =
+                    Resource
+                      .eval(ContextManager[F].captureScope)
+                      .map(restore => ObservedOperation(restore, _ => Concurrent[F].unit))
+                }
+                OperationLifecycle.deferred(OperationObserver.resource(scoped.followedBy(metricObserver)))(
+                  producePrepared(prepared)(send)
                 )
-                .pipe { builder =>
-                  prepared.sendLinks.foldLeft(builder) { case (acc, (ctx, attributes)) =>
-                    acc.addLink(ctx, attributes)
-                  }
-                }
-                .build
-
-              val operation = span.resource.evalMap { res =>
-                res.trace(ContextManager[F].captureScope).map { restore =>
-                  OperationScope[F, ProducerResult[K, V]](
-                    restore,
-                    result => res.span.addAttributes(Semconv.sendResultAttributes(result))
-                  )
-                }
-              }
-              OperationLifecycle.deferred(operation)(producePrepared(prepared)(send))
+              case Some(value) =>
+                val builder = prepared.sendLinks.foldLeft(
+                  Tracer[F]
+                    .spanBuilder(value.spanName)
+                    .withSpanKind(prepared.sendKind)
+                    .addAttributes(
+                      Semconv.sendAttributes(context, prepared.records) ++ config.constAttributes ++ value.attributes
+                    )
+                ) { case (builder, (ctx, attributes)) => builder.addLink(ctx, attributes) }
+                // Result annotation uses the same span but runs only for the winning successful completion.
+                val enriched = TraceOperation.resultObserver[F, ProducerResult[K, V]](
+                  builder,
+                  value.finalizationStrategy,
+                  result => Semconv.sendResultAttributes(result)
+                )
+                OperationLifecycle.deferred(OperationObserver.resource(enriched.followedBy(metricObserver)))(
+                  producePrepared(prepared)(send)
+                )
             }
           }
         }
-      }
 
     private def producePrepared[K, V](prepared: PreparedBatch[K, V])(
         send: ProducerRecords[K, V] => F[F[ProducerResult[K, V]]]
@@ -194,7 +205,7 @@ private[trace] object ProducerSpans {
             Tracer[F]
               .spanBuilder(Semconv.createSpanName(record.topic))
               .withSpanKind(SpanKind.Producer)
-              .withFinalizationStrategy(KafkaTracer.Config.Defaults.spanFinalizationStrategy)
+              .withFinalizationStrategy(SpanFinalization.toOtel(KafkaTracer.Config.Defaults.spanFinalizationStrategy))
               .addAttributes(
                 Semconv.createAttributes(record, clientId) ++ config.constAttributes
               )

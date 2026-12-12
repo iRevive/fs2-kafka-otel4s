@@ -16,7 +16,7 @@
 
 package fs2.kafka.otel4s.trace
 
-import cats.effect.Concurrent
+import cats.effect.{Clock, Concurrent}
 import cats.syntax.functor._
 import fs2.{Chunk, Stream}
 import fs2.kafka.KafkaProducer
@@ -63,6 +63,7 @@ trait KafkaConsumerStreamTracingSyntax {
     )(implicit
         ev: KafkaMessageKey[K],
         F: Concurrent[F],
+        clock: Clock[F],
         TP: TracerProvider[F],
         CM: ContextManager[F]
     ): Stream[F, TracedKafkaConsumer[F, K, V]] =
@@ -93,22 +94,13 @@ trait TracedKafkaConsumerStreamTracingSyntax {
       *
       * Execution scope for one chunk, with all spans enabled and no ambient application span:
       * {{{
-      * Input chunk: [m1, m2, m3]
-      *
-      *                          time -->
-      *                     +--------------------------+--------+
-      * handler             | handleChunk([m1,m2,m3])  |commit  |
-      *                     |       called once        |offsets |
-      *                     +--------------------------+--------+
-      *
-      * Span lifetime                                             Controlled by
-      * --------------------------------------------------------  -------------------------
-      * > receive           [=========================]           withReceiveSpanSetup
-      * > process batch     [=========================]           withBatchProcessSpanSetup
-      * > commit                                       [=======]  withCommitSpanSetup
+      * time -->
+      * receive   [delivery]
+      * process             [handlers]
+      * commit                         [offsets]
       * }}}
       *
-      * With the default process relationship, span rows are aligned because receive and process spans are independent
+      * With the default process relationship, receive ends before processing; receive and process spans are independent
       * roots. Bars show timing; widths are illustrative. Returning `None` from a setup function removes only its span
       * row; handler execution and commit behavior are unchanged. Indentation is reserved for actual parent-child span
       * relationships.
@@ -131,24 +123,13 @@ trait TracedKafkaConsumerStreamTracingSyntax {
       *
       * Execution scope for one chunk, with all spans enabled and no ambient application span:
       * {{{
-      * Input chunk: [m1, m2, m3]
-      *
-      *                          time -->
-      *                     +--------+--------+--------+--------+
-      * handler             |handle  |handle  |handle  |commit  |
-      *                     |  m1    |  m2    |  m3    |offsets |
-      *                     +--------+--------+--------+--------+
-      *
-      * Span lifetime                                             Controlled by
-      * --------------------------------------------------------  -------------------------
-      * > receive           [=========================]           withReceiveSpanSetup
-      * > process (m1)      [=======]                             withProcessSpanSetup
-      * > process (m2)               [=======]                    withProcessSpanSetup
-      * > process (m3)                        [=======]           withProcessSpanSetup
-      * > commit                                       [=======]  withCommitSpanSetup
+      * time -->
+      * receive   [delivery]
+      * process             [handlers]
+      * commit                         [offsets]
       * }}}
       *
-      * With the default process relationship, span rows are aligned because receive and process spans are independent
+      * With the default process relationship, receive ends before processing; receive and process spans are independent
       * roots. Bars show timing; widths are illustrative. Returning `None` from a setup function removes only its span
       * row; handler execution and commit behavior are unchanged. Indentation is reserved for actual parent-child span
       * relationships.
@@ -189,7 +170,7 @@ trait TracedKafkaConsumerStreamTracingSyntax {
       * Results are emitted after each handler; no automatic commit.
       * }}}
       *
-      * With the default process relationship, span rows are aligned because receive and process spans are independent
+      * With the default process relationship, receive ends before processing; receive and process spans are independent
       * roots. Bars show timing; widths are illustrative. Returning `None` from a setup function removes only its span
       * row; handler execution and commit behavior are unchanged. Indentation is reserved for actual parent-child span
       * relationships.
@@ -241,6 +222,7 @@ trait KafkaProducerStreamTracingSyntax {
     )(implicit
         ev: KafkaMessageKey[K],
         F: Concurrent[F],
+        clock: Clock[F],
         TP: TracerProvider[F],
         CM: ContextManager[F]
     ): Stream[F, TracedKafkaProducer[F, K, V]] =
@@ -286,6 +268,7 @@ trait KafkaProducerTracingSyntax {
     )(implicit
         ev: KafkaMessageKey[K],
         F: Concurrent[F],
+        clock: Clock[F],
         TP: TracerProvider[F],
         CM: ContextManager[F]
     ): F[TracedKafkaProducer[F, K, V]] =

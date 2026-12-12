@@ -58,21 +58,10 @@ Use `consumeRecordTraced` to handle each record separately. It commits the chunk
 See the [quick start](../index.md#quick-start) for code.
 
 ```text
-Input chunk: [m1, m2, m3]
-
-                         time -->
-                    +--------+--------+--------+--------+
-handler             |handle  |handle  |handle  |commit  |
-                    |  m1    |  m2    |  m3    |offsets |
-                    +--------+--------+--------+--------+
-
-Span lifetime                                             Controlled by
---------------------------------------------------------  -------------------------
-  receive           [=========================]           withReceiveSpanSetup
-  process (m1)      [=======]                             withProcessSpanSetup
-  process (m2)               [=======]                    withProcessSpanSetup
-  process (m3)                        [=======]           withProcessSpanSetup
-  commit                                       [=======]  withCommitSpanSetup
+time -->
+receive   [delivery]
+process             [handlers]
+commit                         [offsets]
 ```
 
 ### Chunk handler
@@ -95,19 +84,10 @@ def consumeChunkBatches(implicit contextManager: ContextManager[IO], tracerProvi
 ```
 
 ```text
-Input chunk: [m1, m2, m3]
-
-                         time -->
-                    +--------------------------+--------+
-handler             | handleChunk([m1,m2,m3])  |commit  |
-                    |       called once        |offsets |
-                    +--------------------------+--------+
-
-Span lifetime                                             Controlled by
---------------------------------------------------------  -------------------------
-  receive           [=========================]           withReceiveSpanSetup
-  process batch     [=========================]           withBatchProcessSpanSetup
-  commit                                       [=======]  withCommitSpanSetup
+time -->
+receive   [delivery]
+process             [handlers]
+commit                         [offsets]
 ```
 
 #### Add a child span for each processed message

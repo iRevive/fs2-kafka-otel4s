@@ -16,6 +16,9 @@
 
 package fs2.kafka.otel4s.trace
 
+import cats.effect.Clock
+import fs2.kafka.otel4s.internal.KafkaObservation
+
 import cats.{Applicative, Parallel}
 import cats.effect.{Concurrent, Resource}
 import cats.effect.kernel.instances.spawn
@@ -145,15 +148,23 @@ object TracedKafkaProducer {
   ): TracedKafkaProducer[F, K, V] =
     new Noop[F, K, V](underlying)
 
-  final private[otel4s] class Impl[F[_]: Concurrent: Tracer: ContextManager, K: KafkaMessageKey, V](
+  final private[otel4s] class Impl[F[_]: Concurrent: Clock: Tracer: ContextManager, K: KafkaMessageKey, V](
       underlying: KafkaProducer.WithSettings[F, K, V],
       config: KafkaTracer.Config,
+      observation: KafkaObservation[F],
+      tracingEnabled: Boolean,
   ) extends TracedKafkaProducer[F, K, V] {
 
     private implicit val parallel: Parallel[F] = spawn.parallelForGenSpawn[F, Throwable]
 
     override val spans: ProducerSpans.Impl[F] =
-      ProducerSpans[F](ProducerMetadata.Provider.fromProducer(underlying), config)
+      ProducerSpans[F](
+        if (tracingEnabled) ProducerMetadata.Provider.fromProducer(underlying)
+        else ProducerMetadata.Provider.constant(ProducerMetadata(None)),
+        config,
+        observation,
+        tracingEnabled
+      )
 
     override def injectHeaders(record: ProducerRecord[K, V]): F[ProducerRecord[K, V]] =
       spans.injectHeaders(record)
@@ -244,7 +255,9 @@ object TracedKafkaProducer {
       import KafkaMessageKey.Noop._
       new Impl[F, K2, V2](
         underlying.withSerializers(keySerializer, valueSerializer),
-        config
+        config,
+        observation,
+        tracingEnabled
       )
     }
 
@@ -254,7 +267,9 @@ object TracedKafkaProducer {
     ): TracedKafkaProducer[F, K2, V2] =
       new Impl[F, K2, V2](
         underlying.withSerializers(keySerializer, valueSerializer),
-        config
+        config,
+        observation,
+        tracingEnabled
       )
 
   }

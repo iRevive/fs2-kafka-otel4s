@@ -257,7 +257,9 @@ final class KafkaTracingErrorSuite extends KafkaTracingTestSupport {
         implicit val contextManager: ContextManager[IO] = testkit.contextManager
         val spans = ProducerSpans[IO](
           ProducerMetadata.Provider.constant[IO](ProducerMetadata(None)),
-          KafkaTracer.Config.default
+          KafkaTracer.Config.default,
+          fs2.kafka.otel4s.internal.KafkaObservation.noop[IO],
+          true
         )
         for {
           fiber <- spans

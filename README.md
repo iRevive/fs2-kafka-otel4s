@@ -2,7 +2,7 @@
 
 [![fs2-kafka-otel4s-trace Scala version support](https://index.scala-lang.org/irevive/fs2-kafka-otel4s/fs2-kafka-otel4s-trace/latest.svg)](https://index.scala-lang.org/irevive/fs2-kafka-otel4s/fs2-kafka-otel4s-trace)
 
-OpenTelemetry tracing for [fs2-kafka](https://github.com/typelevel/fs2-kafka), using [otel4s](https://github.com/typelevel/otel4s).
+OpenTelemetry tracing and messaging metrics for [fs2-kafka](https://github.com/typelevel/fs2-kafka), using [otel4s](https://github.com/typelevel/otel4s).
 
 ## Quick start
 
@@ -49,3 +49,8 @@ This README describes the current branch. Check the documentation for the versio
 See the [documentation site](https://irevive.github.io/fs2-kafka-otel4s/) for setup, examples, and API details.
 Use the interactive guides to inspect [consumer spans](https://irevive.github.io/fs2-kafka-otel4s/interactive-guides/consumer-tracing.html)
 and [producer spans](https://irevive.github.io/fs2-kafka-otel4s/interactive-guides/producer-tracing.html).
+
+The optional `fs2-kafka-otel4s` facade configures tracing and metrics together on
+one operation lifecycle. `fs2-kafka-otel4s-metrics` also works independently. See
+[combined configuration](docs/getting-started/telemetry.md) and
+[metric boundaries and dimensions](docs/reference/metrics.md).

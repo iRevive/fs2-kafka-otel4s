@@ -17,7 +17,9 @@
 package fs2.kafka.otel4s.trace
 
 import cats.Parallel
-import cats.effect.Concurrent
+import cats.effect.{Clock, Concurrent}
+import org.typelevel.otel4s.context.ContextManager
+import fs2.kafka.otel4s.internal.KafkaObservation
 import cats.effect.kernel.instances.spawn
 import cats.syntax.all._
 import fs2.{Chunk, Stream}
@@ -54,22 +56,13 @@ trait TracedKafkaConsumer[F[_], K, V] {
     *
     * Execution scope for one chunk, with all spans enabled and no ambient application span:
     * {{{
-    * Input chunk: [m1, m2, m3]
-    *
-    *                          time -->
-    *                     +--------------------------+--------+
-    * handler             | handleChunk([m1,m2,m3])  |commit  |
-    *                     |       called once        |offsets |
-    *                     +--------------------------+--------+
-    *
-    * Span lifetime                                             Controlled by
-    * --------------------------------------------------------  -------------------------
-    * > receive           [=========================]           withReceiveSpanSetup
-    * > process batch     [=========================]           withBatchProcessSpanSetup
-    * > commit                                       [=======]  withCommitSpanSetup
+    * time -->
+    * receive   [delivery]
+    * process             [handlers]
+    * commit                         [offsets]
     * }}}
     *
-    * With the default process relationship, span rows are aligned because receive and process spans are independent
+    * With the default process relationship, receive ends before processing; receive and process spans are independent
     * roots. Bars show timing; widths are illustrative. Returning `None` from a setup function removes only its span
     * row; handler execution and commit behavior are unchanged. Indentation is reserved for actual parent-child span
     * relationships.
@@ -106,9 +99,9 @@ trait TracedKafkaConsumer[F[_], K, V] {
     *
     * Each emitted committable chunk is split into offsets and plain [[ConsumerRecord]] values. The supplied
     * `recordProcessor` is evaluated once per record inside `process`, so each record gets its own `process` span using
-    * trace context extracted from that record's headers when available. The chunk is wrapped in a `receive` span, and
-    * offsets from the corresponding committable records are collected and committed after all records have been
-    * processed successfully inside a `commit` span.
+    * trace context extracted from that record's headers when available. Delivery gets a short `receive` span before
+    * handlers run, and offsets from the corresponding committable records are collected and committed after all records
+    * have been processed successfully inside a `commit` span.
     *
     * Configure [[KafkaTracer.Config.withoutReceiveSpans]], [[KafkaTracer.Config.withoutProcessSpans]], or
     * [[KafkaTracer.Config.withoutCommitSpans]] to suppress individual spans without changing consumption or commit
@@ -116,24 +109,13 @@ trait TracedKafkaConsumer[F[_], K, V] {
     *
     * Execution scope for one chunk, with all spans enabled and no ambient application span:
     * {{{
-    * Input chunk: [m1, m2, m3]
-    *
-    *                          time -->
-    *                     +--------+--------+--------+--------+
-    * handler             |handle  |handle  |handle  |commit  |
-    *                     |  m1    |  m2    |  m3    |offsets |
-    *                     +--------+--------+--------+--------+
-    *
-    * Span lifetime                                             Controlled by
-    * --------------------------------------------------------  -------------------------
-    * > receive           [=========================]           withReceiveSpanSetup
-    * > process (m1)      [=======]                             withProcessSpanSetup
-    * > process (m2)               [=======]                    withProcessSpanSetup
-    * > process (m3)                        [=======]           withProcessSpanSetup
-    * > commit                                       [=======]  withCommitSpanSetup
+    * time -->
+    * receive   [delivery]
+    * process             [handlers]
+    * commit                         [offsets]
     * }}}
     *
-    * With the default process relationship, span rows are aligned because receive and process spans are independent
+    * With the default process relationship, receive ends before processing; receive and process spans are independent
     * roots. Bars show timing; widths are illustrative. Returning `None` from a setup function removes only its span
     * row; handler execution and commit behavior are unchanged. Indentation is reserved for actual parent-child span
     * relationships.
@@ -192,7 +174,7 @@ trait TracedKafkaConsumer[F[_], K, V] {
     * Results are emitted after each handler; no automatic commit.
     * }}}
     *
-    * With the default process relationship, span rows are aligned because receive and process spans are independent
+    * With the default process relationship, receive ends before processing; receive and process spans are independent
     * roots. Bars show timing; widths are illustrative. Returning `None` from a setup function removes only its span
     * row; handler execution and commit behavior are unchanged. Indentation is reserved for actual parent-child span
     * relationships.
@@ -217,15 +199,23 @@ object TracedKafkaConsumer {
   ): TracedKafkaConsumer[F, K, V] =
     new Noop[F, K, V](underlying)
 
-  final private[otel4s] class Impl[F[_]: Concurrent: Tracer, K: KafkaMessageKey, V](
+  final private[otel4s] class Impl[F[_]: Concurrent: Clock: Tracer: ContextManager, K: KafkaMessageKey, V](
       override val underlying: KafkaConsumer[F, K, V],
-      config: KafkaTracer.Config
+      config: KafkaTracer.Config,
+      observation: KafkaObservation[F],
+      tracingEnabled: Boolean
   ) extends TracedKafkaConsumer[F, K, V] {
 
     private implicit val parallel: Parallel[F] = spawn.parallelForGenSpawn[F, Throwable]
 
     private val spanCore =
-      ConsumerSpans[F](ConsumerMetadata.Provider.fromConsumer(underlying), config)
+      ConsumerSpans[F](
+        if (tracingEnabled) ConsumerMetadata.Provider.fromConsumer(underlying)
+        else ConsumerMetadata.Provider.constant(ConsumerMetadata(None, underlying.settings.properties.get("group.id"))),
+        config,
+        observation,
+        tracingEnabled
+      )
 
     override val spans: ConsumerSpans[F] = spanCore
 
@@ -235,7 +225,7 @@ object TracedKafkaConsumer {
       def handleChunk(chunk: Chunk[CommittableConsumerRecord[F, K, V]]): F[Unit] = {
         val (offsets, records) = offsetsAndRecords(chunk)
 
-        spans.receiveCommittable(chunk)(spans.processBatch(records)(chunkProcessor(records))) >>
+        spans.receiveCommittable(chunk)(Concurrent[F].unit) >> spans.processBatch(records)(chunkProcessor(records)) >>
           spanCore.commit(records)(offsets.commit)
       }
 
@@ -246,9 +236,8 @@ object TracedKafkaConsumer {
       def handleChunk(chunk: Chunk[CommittableConsumerRecord[F, K, V]]): F[Unit] = {
         val (offsets, records) = offsetsAndRecords(chunk)
 
-        spans.receiveCommittable(chunk)(
-          records.traverseVoid(record => spans.process(record)(recordProcessor(record)))
-        ) >>
+        spans.receiveCommittable(chunk)(Concurrent[F].unit) >>
+          records.traverseVoid(record => spans.process(record)(recordProcessor(record))) >>
           spanCore.commit(records)(offsets.commit)
       }
 

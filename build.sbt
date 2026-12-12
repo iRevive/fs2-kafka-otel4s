@@ -58,7 +58,9 @@ lazy val munitDependencies = Def.settings(
 
 lazy val root = tlCrossRootProject.aggregate(
   core,
+  metrics,
   trace,
+  telemetry,
   site,
 )
 
@@ -67,7 +69,10 @@ lazy val core = project
   .settings(munitDependencies)
   .settings(
     name := "fs2-kafka-otel4s-core",
-    libraryDependencies += "org.typelevel" %% "cats-effect-kernel" % Versions.catsEffect,
+    libraryDependencies ++= Seq(
+      "org.typelevel" %% "cats-effect-kernel" % Versions.catsEffect,
+      "org.typelevel" %% "fs2-kafka" % Versions.fs2kafka,
+    ),
   )
 
 lazy val trace = project
@@ -90,6 +95,31 @@ lazy val trace = project
     )
   )
   .dependsOn(core)
+
+lazy val metrics = project
+  .enablePlugins(BuildInfoPlugin)
+  .in(file("modules/metrics"))
+  .settings(munitDependencies)
+  .settings(
+    name := "fs2-kafka-otel4s-metrics",
+    buildInfoPackage := "fs2.kafka.otel4s.metrics",
+    buildInfoOptions += sbtbuildinfo.BuildInfoOption.PackagePrivate,
+    buildInfoKeys := Seq[BuildInfoKey]("version" -> version.value),
+    libraryDependencies ++= Seq(
+      "org.typelevel" %% "otel4s-core-metrics" % Versions.otel4s,
+      "org.typelevel" %% "otel4s-oteljava-testkit" % Versions.otel4s % Test,
+    ),
+  )
+  .dependsOn(core, trace % "test->test")
+
+lazy val telemetry = project
+  .in(file("modules/telemetry"))
+  .settings(munitDependencies)
+  .settings(
+    name := "fs2-kafka-otel4s",
+    libraryDependencies += "org.typelevel" %% "otel4s-oteljava-testkit" % Versions.otel4s % Test,
+  )
+  .dependsOn(trace, metrics, trace % "test->test")
 
 lazy val site = project
   .in(file("modules/site"))
@@ -115,4 +145,4 @@ lazy val site = project
       .site
       .internalJS(laika.ast.Path.Root / "assets" / "producer-spans.js"),
   )
-  .dependsOn(trace)
+  .dependsOn(telemetry)

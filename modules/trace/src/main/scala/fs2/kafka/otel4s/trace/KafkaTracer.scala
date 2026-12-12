@@ -16,13 +16,14 @@
 
 package fs2.kafka.otel4s.trace
 
-import cats.effect.{Concurrent, Resource}
+import cats.effect.{Clock, Concurrent, Resource}
 import cats.syntax.functor._
 import cats.syntax.semigroup._
 import fs2.kafka.{KafkaConsumer, KafkaProducer}
 import org.typelevel.otel4s.semconv.attributes.{ErrorAttributes, ServerAttributes}
 import org.typelevel.otel4s.context.ContextManager
-import org.typelevel.otel4s.trace.{SpanFinalizer, StatusCode, Tracer, TracerProvider}
+import org.typelevel.otel4s.trace.{StatusCode, Tracer, TracerProvider}
+import fs2.kafka.otel4s.internal.{KafkaObservation, OperationOutcome}
 import org.typelevel.otel4s.{Attribute, Attributes}
 
 /** A [[KafkaTracer]] is created from an otel4s [[org.typelevel.otel4s.trace.TracerProvider]] using an instrumentation
@@ -227,21 +228,21 @@ object KafkaTracer {
       val commitSpanSetup: CommitSpanContext => Option[SpanSetup.Commit] =
         ctx => Some(SpanSetup.Commit("commit", Option.when(ctx.topics.size == 1)(ctx.topics.head)))
 
-      val spanFinalizationStrategy: SpanFinalizer.Strategy = {
+      val spanFinalizationStrategy: SpanFinalization.Strategy = {
         case Resource.ExitCase.Errored(e) =>
-          val errorType = Option(e.getClass.getCanonicalName).getOrElse(e.getClass.getName)
+          val errorType = OperationOutcome.failureType(e)
 
           val setStatus = Option(e.getMessage)
-            .map(message => SpanFinalizer.setStatus(StatusCode.Error, message))
-            .getOrElse(SpanFinalizer.setStatus(StatusCode.Error))
+            .map(message => SpanFinalization.setStatus(StatusCode.Error, message))
+            .getOrElse(SpanFinalization.setStatus(StatusCode.Error))
 
-          SpanFinalizer.recordException(e) |+|
-            SpanFinalizer.addAttribute(ErrorAttributes.ErrorType(errorType)) |+|
+          SpanFinalization.recordException(e) |+|
+            SpanFinalization.addAttribute(ErrorAttributes.ErrorType(errorType)) |+|
             setStatus
 
         case Resource.ExitCase.Canceled =>
-          SpanFinalizer.addAttribute(ErrorAttributes.ErrorType("canceled")) |+|
-            SpanFinalizer.setStatus(StatusCode.Error, "canceled")
+          SpanFinalization.addAttribute(ErrorAttributes.ErrorType(OperationOutcome.canceledErrorType)) |+|
+            SpanFinalization.setStatus(StatusCode.Error, "canceled")
       }
 
     }
@@ -261,7 +262,7 @@ object KafkaTracer {
 
       /** Finalization strategy applied when building the span.
         */
-      def finalizationStrategy: SpanFinalizer.Strategy
+      def finalizationStrategy: SpanFinalization.Strategy
 
     }
 
@@ -272,7 +273,7 @@ object KafkaTracer {
         def apply(
             spanName: String,
             attributes: Attributes,
-            finalizationStrategy: SpanFinalizer.Strategy
+            finalizationStrategy: SpanFinalization.Strategy
         ): Send =
           SendImpl(spanName, attributes, finalizationStrategy)
 
@@ -285,7 +286,7 @@ object KafkaTracer {
         def apply(
             spanName: String,
             attributes: Attributes,
-            finalizationStrategy: SpanFinalizer.Strategy
+            finalizationStrategy: SpanFinalization.Strategy
         ): Receive =
           ReceiveImpl(spanName, attributes, finalizationStrategy)
 
@@ -306,7 +307,7 @@ object KafkaTracer {
         def apply(
             spanName: String,
             attributes: Attributes,
-            finalizationStrategy: SpanFinalizer.Strategy,
+            finalizationStrategy: SpanFinalization.Strategy,
             relationship: ProcessSpanRelationship = ProcessSpanRelationship.Link
         ): Process =
           ProcessImpl(spanName, attributes, finalizationStrategy, relationship)
@@ -320,7 +321,7 @@ object KafkaTracer {
         def apply(
             spanName: String,
             attributes: Attributes,
-            finalizationStrategy: SpanFinalizer.Strategy
+            finalizationStrategy: SpanFinalization.Strategy
         ): Commit =
           CommitImpl(spanName, attributes, finalizationStrategy)
 
@@ -334,19 +335,19 @@ object KafkaTracer {
       final private case class SendImpl(
           spanName: String,
           attributes: Attributes,
-          finalizationStrategy: SpanFinalizer.Strategy
+          finalizationStrategy: SpanFinalization.Strategy
       ) extends Send
 
       final private case class ReceiveImpl(
           spanName: String,
           attributes: Attributes,
-          finalizationStrategy: SpanFinalizer.Strategy
+          finalizationStrategy: SpanFinalization.Strategy
       ) extends Receive
 
       final private case class ProcessImpl(
           spanName: String,
           attributes: Attributes,
-          finalizationStrategy: SpanFinalizer.Strategy,
+          finalizationStrategy: SpanFinalization.Strategy,
           relationship: ProcessSpanRelationship
       ) extends Process {
 
@@ -358,7 +359,7 @@ object KafkaTracer {
       final private case class CommitImpl(
           spanName: String,
           attributes: Attributes,
-          finalizationStrategy: SpanFinalizer.Strategy
+          finalizationStrategy: SpanFinalization.Strategy
       ) extends Commit
 
     }
@@ -456,16 +457,25 @@ object KafkaTracer {
     * with the context captured before sending, including the send span, baggage, and custom values, even in another
     * fiber. The caller's context is restored after success, failure, or cancellation.
     */
-  def create[F[_]: Concurrent: TracerProvider: ContextManager](
+  def create[F[_]: Concurrent: Clock: TracerProvider: ContextManager](
       config: Config
   ): F[KafkaTracer[F]] =
-    TracerProvider[F]
-      .tracer(config.tracerName)
-      .withVersion(BuildInfo.version)
-      .get
-      .map { implicit tracer =>
-        new Impl[F](config)
-      }
+    instrumented(Some(config), KafkaObservation.noop[F])
+
+  private[otel4s] def instrumented[F[_]: Concurrent: Clock: TracerProvider: ContextManager](
+      config: Option[Config],
+      observation: KafkaObservation[F]
+  ): F[KafkaTracer[F]] = {
+    def build(tracer: Tracer[F], enabled: Boolean): KafkaTracer[F] = {
+      implicit val t: Tracer[F] = tracer
+      new Impl[F](config.getOrElse(Config.default), observation, enabled)
+    }
+    config match {
+      case Some(value) =>
+        TracerProvider[F].tracer(value.tracerName).withVersion(BuildInfo.version).get.map(build(_, true))
+      case None => Concurrent[F].pure(build(Tracer.noop[F], false))
+    }
+  }
 
   /** Creates a library-managed [[KafkaTracer]] from the implicit otel4s [[org.typelevel.otel4s.trace.TracerProvider]].
     *
@@ -477,19 +487,25 @@ object KafkaTracer {
     * Get the implicit context manager and tracer provider from the same otel4s instance. See [[create]] for how
     * producer acknowledgments preserve context.
     */
-  def resource[F[_]: Concurrent: TracerProvider: ContextManager](
+  def resource[F[_]: Concurrent: Clock: TracerProvider: ContextManager](
       config: Config
   ): Resource[F, KafkaTracer[F]] =
     Resource.eval(create(config))
 
-  final private class Impl[F[_]: Concurrent: Tracer: ContextManager](config: Config) extends KafkaTracer[F] {
+  final private class Impl[F[_]: Concurrent: Clock: Tracer: ContextManager](
+      config: Config,
+      observation: KafkaObservation[F],
+      tracingEnabled: Boolean
+  ) extends KafkaTracer[F] {
 
     override def producer[K: KafkaMessageKey, V](
         producer: KafkaProducer.WithSettings[F, K, V]
     ): TracedKafkaProducer[F, K, V] =
       new TracedKafkaProducer.Impl[F, K, V](
         producer,
-        config
+        config,
+        observation,
+        tracingEnabled
       )
 
     override def consumer[K: KafkaMessageKey, V](
@@ -497,14 +513,16 @@ object KafkaTracer {
     ): TracedKafkaConsumer[F, K, V] =
       new TracedKafkaConsumer.Impl[F, K, V](
         consumer,
-        config
+        config,
+        observation,
+        tracingEnabled
       )
 
     override def producerSpans(metadata: ProducerMetadata.Provider[F]): ProducerSpans[F] =
-      ProducerSpans[F](metadata, config)
+      ProducerSpans[F](metadata, config, observation, tracingEnabled)
 
     override def consumerSpans(metadata: ConsumerMetadata.Provider[F]): ConsumerSpans[F] =
-      ConsumerSpans[F](metadata, config)
+      ConsumerSpans[F](metadata, config, observation, tracingEnabled)
 
   }
 
