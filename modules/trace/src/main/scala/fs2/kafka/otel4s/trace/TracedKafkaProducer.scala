@@ -99,9 +99,9 @@ trait TracedKafkaProducer[F[_], K, V] extends KafkaProducer.WithSettings[F, K, V
     * represented as links rather than selected as parents.
     *
     * The outer effect submits the records. The returned effect waits for Kafka completion and finalizes the send span.
-    * Callers should normally evaluate both stages with `produce(records).flatten`. Repeated or concurrent evaluation of
-    * the returned effect runs the underlying acknowledgment each time. The send span is finalized once; concurrent
-    * successful evaluations may add result attributes before it ends.
+    * Callers should normally evaluate both stages with `produce(records).flatten`. Delaying acknowledgment evaluation
+    * includes that delay in the span duration. Repeated or concurrent evaluation still runs the underlying effect each
+    * time; only its first terminal outcome annotates and finalizes the send span.
     */
   override def produce(records: ProducerRecords[K, V]): F[F[ProducerResult[K, V]]]
 

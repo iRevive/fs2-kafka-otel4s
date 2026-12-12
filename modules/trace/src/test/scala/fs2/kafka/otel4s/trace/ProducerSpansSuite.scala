@@ -472,4 +472,110 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
       }
     }
   }
+
+  test("an abandoned acknowledgment leaves the send span unfinished and does not evaluate the effect") {
+    KafkaTracerTestkit.create().use { testkit =>
+      implicit val tp: TracerProvider[IO] = testkit.tracerProvider
+      implicit val contextManager: ContextManager[IO] = testkit.contextManager
+      for {
+        tracer <- KafkaTracer.create[IO](KafkaTracer.Config.default)
+        calls <- Ref.of[IO, Int](0)
+        _ <- tracer.producerSpans(provider).produce(records)(_ => IO.pure(calls.update(_ + 1).as(Chunk.empty)))
+        finished <- testkit.finishedSpans
+        count <- calls.get
+      } yield {
+        assertEquals(count, 0)
+        assertExpected(finished, TraceForestExpectation.empty)
+      }
+    }
+  }
+
+  test("repeated awaits preserve execution and results while the first result owns span attributes") {
+    KafkaTracerTestkit.create().use { testkit =>
+      implicit val tp: TracerProvider[IO] = testkit.tracerProvider
+      implicit val contextManager: ContextManager[IO] = testkit.contextManager
+      for {
+        tracer <- KafkaTracer.create[IO](KafkaTracer.Config.default)
+        calls <- Ref.of[IO, Long](0L)
+        await <- tracer.producerSpans(provider).produce(records) { prepared =>
+          IO.pure(calls.updateAndGet(_ + 1).map { offset =>
+            prepared.map(record => record -> new RecordMetadata(new TopicPartition("orders", 0), offset, 0, -1L, 0, 0))
+          })
+        }
+        before <- testkit.finishedSpans
+        _ <- IO(assertExpected(before, TraceForestExpectation.empty))
+        first <- await
+        second <- await
+        finished <- testkit.finishedSpans
+      } yield {
+        assertEquals(first.head.map(_._2.offset()), Some(1L))
+        assertEquals(second.head.map(_._2.offset()), Some(2L))
+        assertExpected(
+          finished,
+          TraceForestExpectation.unordered(
+            root(sendSpan.status(StatusExpectation.unset).attributesSubset(KafkaExperimentalAttributes.KafkaOffset(1L)))
+          )
+        )
+      }
+    }
+  }
+
+  for (winner <- List("failure", "cancellation")) {
+    test(s"concurrent awaits preserve the first $winner when a slower evaluation succeeds") {
+      KafkaTracerTestkit.create().use { testkit =>
+        implicit val tp: TracerProvider[IO] = testkit.tracerProvider
+        implicit val contextManager: ContextManager[IO] = testkit.contextManager
+        val failure = new RuntimeException("first terminal outcome")
+        for {
+          tracer <- KafkaTracer.create[IO](KafkaTracer.Config.default)
+          calls <- Ref.of[IO, Int](0)
+          started <- Deferred[IO, Unit]
+          gate <- Deferred[IO, Unit]
+          await <- tracer.producerSpans(provider).produce(records) { prepared =>
+            IO.pure(calls.getAndUpdate(_ + 1).flatMap {
+              case 0 =>
+                started.complete(()) *> gate.get.as(
+                  prepared
+                    .map(record => record -> new RecordMetadata(new TopicPartition("orders", 0), 42L, 0, -1L, 0, 0))
+                )
+              case _ if winner == "failure" => IO.raiseError[ProducerResult[String, String]](failure)
+              case _                        => IO.canceled *> IO.never[ProducerResult[String, String]]
+            })
+          }
+          slow <- await.start
+          _ <- started.get
+          fast <- await.attempt.start
+          _ <- fast.join
+          _ <- gate.complete(())
+          result <- slow.joinWithNever
+          count <- calls.get
+          finished <- testkit.finishedSpans
+        } yield {
+          assertEquals(count, 2)
+          assertEquals(result.head.map(_._2.offset()), Some(42L))
+          assertExpected(
+            finished,
+            TraceForestExpectation.unordered(
+              root(
+                sendSpan
+                  .status(StatusExpectation.error)
+                  .attributesExact(
+                    MessagingExperimentalAttributes.MessagingSystemName(
+                      MessagingExperimentalAttributes.MessagingSystemNameValue.Kafka
+                    ),
+                    MessagingExperimentalAttributes.MessagingOperationName("send"),
+                    MessagingExperimentalAttributes.MessagingOperationType("send"),
+                    MessagingExperimentalAttributes.MessagingDestinationName("orders"),
+                    MessagingExperimentalAttributes.MessagingClientId("explicit-client"),
+                    KafkaExperimentalAttributes.KafkaMessageKey("key"),
+                    ErrorAttributes.ErrorType(if (winner == "failure") "java.lang.RuntimeException" else "canceled")
+                  )
+              )
+            )
+          )
+        }
+      }
+    }
+  }
+
 }

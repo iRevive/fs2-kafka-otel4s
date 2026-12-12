@@ -228,8 +228,15 @@ Run both stages with `.flatten`:
 producer.produce(records).flatten
 ```
 
-Running only the outer effect leaves the send span open. Create spans end after submission,
-before Kafka acknowledgment.
+Running only the outer effect leaves the send span open. Delaying evaluation of the
+returned acknowledgment effect includes that delay in the send duration. Create spans
+end during record preparation, before submission.
+
+Repeated or concurrent evaluation of the same returned acknowledgment still runs the
+underlying effect each time. The first terminal outcome alone owns the send span's
+result attributes and finalization; later evaluations preserve their own results,
+errors or cancellation without changing that span. Canceling an acknowledgment does
+not establish whether Kafka accepted the records.
 
 Repeated or concurrent evaluation of the same acknowledgment runs the underlying effect each time.
 The first completion finalizes the send span. Each evaluation keeps its own result, error, or cancellation.

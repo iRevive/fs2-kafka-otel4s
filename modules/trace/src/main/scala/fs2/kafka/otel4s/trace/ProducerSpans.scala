@@ -16,10 +16,10 @@
 
 package fs2.kafka.otel4s.trace
 
-import cats.effect.{MonadCancelThrow, Outcome, Resource}
-import cats.effect.syntax.all._
+import cats.effect.Concurrent
 import cats.syntax.all._
 import fs2.kafka._
+import fs2.kafka.otel4s.internal.{OperationLifecycle, OperationScope}
 import fs2.kafka.otel4s.trace.instances._
 import fs2.kafka.otel4s.trace.internal.Semconv
 import org.typelevel.otel4s.context.ContextManager
@@ -40,10 +40,13 @@ sealed trait ProducerSpans[F[_]] {
     *
     * The outer effect submits records; the returned acknowledgment effect completes and finalizes the send span.
     * Evaluate both stages, normally with `.flatten`. Abandoning the acknowledgment effect leaves the send span open.
-    * Empty input still calls `send`, without creating spans or resolving metadata. Each invocation resolves metadata
-    * through the supplied provider. Generated create spans cover each record's preparation and header injection, ending
-    * before submission; their contexts remain available for propagation and send links. Transaction orchestration
-    * belongs to the caller or [[TracedKafkaProducer]].
+    * Delaying acknowledgment evaluation includes that delay in the send duration. Repeated or concurrent evaluation
+    * still runs the original acknowledgment effect each time; only its first terminal outcome annotates and finalizes
+    * the send span. Canceling an acknowledgment does not establish whether Kafka accepted the records. Empty input
+    * still calls `send`, without creating spans or resolving metadata. Each invocation resolves metadata through the
+    * supplied provider. Generated create spans cover each record's preparation and header injection, ending before
+    * submission; their contexts remain available for propagation and send links. Transaction orchestration belongs to
+    * the caller or [[TracedKafkaProducer]].
     *
     * For nonempty input, acknowledgment and its finalizers run with the context captured before sending: the send span,
     * if enabled, baggage, and custom values. This also works when send spans are disabled or acknowledgment runs in
@@ -62,7 +65,7 @@ sealed trait ProducerSpans[F[_]] {
 
 private[trace] object ProducerSpans {
 
-  def apply[F[_]: MonadCancelThrow: Tracer: ContextManager](
+  def apply[F[_]: Concurrent: Tracer: ContextManager](
       metadata: ProducerMetadata.Provider[F],
       config: KafkaTracer.Config
   ): Impl[F] = new Impl(metadata, config)
@@ -75,7 +78,7 @@ private[trace] object ProducerSpans {
     ): F[F[ProducerResult[K, V]]] = send(records)
   }
 
-  private[trace] final class Impl[F[_]: MonadCancelThrow: Tracer: ContextManager](
+  private[trace] final class Impl[F[_]: Concurrent: Tracer: ContextManager](
       metadata: ProducerMetadata.Provider[F],
       config: KafkaTracer.Config
   ) extends ProducerSpans[F] {
@@ -86,7 +89,7 @@ private[trace] object ProducerSpans {
         .flatMap {
           // if the record headers already have propagated span details, we don't need to inject anything
           case Some(_) =>
-            MonadCancelThrow[F].pure(record)
+            Concurrent[F].pure(record)
 
           case None =>
             Tracer[F].propagate(record.headers).map(record.withHeaders)
@@ -126,28 +129,15 @@ private[trace] object ProducerSpans {
                 }
                 .build
 
-              MonadCancelThrow[F].uncancelable { poll =>
-                span.startUnmanagedHandle.flatMap { handle =>
-                  handle
-                    // Capture baggage and custom values with the send span current.
-                    .trace(ContextManager[F].captureScope)
-                    .flatMap { restore =>
-                      poll(restore(producePrepared(prepared)(send))).map { awaitResult =>
-                        // Restore submission context for acknowledgment and its cleanup.
-                        restore(
-                          awaitResult
-                            .flatTap(result => handle.span.addAttributes(Semconv.sendResultAttributes(result)))
-                            .guaranteeCase(outcome => handle.complete(Resource.ExitCase.fromOutcome(outcome)))
-                        )
-                      }
-                    }
-                    // A successful submission leaves the span open until acknowledgment.
-                    .guaranteeCase {
-                      case Outcome.Succeeded(_) => MonadCancelThrow[F].unit
-                      case outcome              => handle.complete(Resource.ExitCase.fromOutcome(outcome))
-                    }
+              val operation = span.resource.evalMap { res =>
+                res.trace(ContextManager[F].captureScope).map { restore =>
+                  OperationScope[F, ProducerResult[K, V]](
+                    restore,
+                    result => res.span.addAttributes(Semconv.sendResultAttributes(result))
+                  )
                 }
               }
+              OperationLifecycle.deferred(operation)(producePrepared(prepared)(send))
             }
           }
         }
@@ -192,7 +182,7 @@ private[trace] object ProducerSpans {
         .extractSpanContext(record.headers)
         .flatMap {
           case Some(ctx) =>
-            MonadCancelThrow[F].pure(
+            Concurrent[F].pure(
               PreparedRecord(
                 record = record,
                 needsSendSpanContextInjection = false,
@@ -223,7 +213,7 @@ private[trace] object ProducerSpans {
               }
 
           case None =>
-            MonadCancelThrow[F].pure(
+            Concurrent[F].pure(
               PreparedRecord(
                 record = record,
                 needsSendSpanContextInjection = true,

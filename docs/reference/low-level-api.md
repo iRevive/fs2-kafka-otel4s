@@ -108,6 +108,8 @@ def sendWithTracing(
 
 The callback must publish the records it receives, including injected headers.
 Use `.flatten` to submit records and wait for acknowledgment. Skipping acknowledgment leaves the send span open.
+Delaying acknowledgment evaluation includes that delay in the send duration. Repeated or concurrent evaluation still
+runs the underlying effect each time; only its first terminal outcome annotates and finalizes the send span.
 For nonempty input, acknowledgment runs with the context captured before sending, including baggage and custom values,
 even if send spans are disabled. See [Producer acknowledgment](../getting-started/configuration.md#producer-acknowledgment).
 

@@ -41,6 +41,7 @@ ThisBuild / githubWorkflowAddedJobs += WorkflowJob(
 )
 
 lazy val Versions = new {
+  val catsEffect = "3.7.1"
   val fs2kafka = "4.2.1"
   val otel4s = "1.3.0"
 
@@ -56,9 +57,18 @@ lazy val munitDependencies = Def.settings(
 )
 
 lazy val root = tlCrossRootProject.aggregate(
+  core,
   trace,
   site,
 )
+
+lazy val core = project
+  .in(file("modules/core"))
+  .settings(munitDependencies)
+  .settings(
+    name := "fs2-kafka-otel4s-core",
+    libraryDependencies += "org.typelevel" %% "cats-effect-kernel" % Versions.catsEffect,
+  )
 
 lazy val trace = project
   .enablePlugins(BuildInfoPlugin)
@@ -79,6 +89,7 @@ lazy val trace = project
       "version" -> version.value
     )
   )
+  .dependsOn(core)
 
 lazy val site = project
   .in(file("modules/site"))

@@ -23,6 +23,7 @@ import cats.effect.kernel.instances.spawn
 import cats.syntax.all._
 import fs2.{Chunk, Pipe}
 import fs2.kafka.{CommittableConsumerRecord, CommittableOffset, CommittableOffsetBatch, ConsumerRecord}
+import fs2.kafka.otel4s.internal.{OperationLifecycle, OperationScope}
 import fs2.kafka.otel4s.trace.instances._
 import fs2.kafka.otel4s.trace.internal.Semconv
 import org.apache.kafka.clients.consumer.OffsetAndMetadata
@@ -265,8 +266,7 @@ object ConsumerSpans {
                 .pipe { builder =>
                   links.foldLeft(builder) { case (acc, (context, attributes)) => acc.addLink(context, attributes) }
                 }
-                .build
-                .surround(fa)
+                .pipe(builder => surround(builder)(fa))
             }
           }
         }
@@ -284,8 +284,7 @@ object ConsumerSpans {
               .withSpanKind(SpanKind.Consumer)
               .withFinalizationStrategy(setup.finalizationStrategy)
               .addAttributes(Semconv.processAttributes(context, record) ++ config.constAttributes ++ setup.attributes)
-              .build
-              .surround(fa)
+              .pipe(builder => surround(builder)(fa))
           }
         }
       }
@@ -303,8 +302,7 @@ object ConsumerSpans {
                 .addAttributes(
                   Semconv.batchProcessAttributes(context, records) ++ config.constAttributes ++ setup.attributes
                 )
-                .build
-                .surround(fa)
+                .pipe(builder => surround(builder)(fa))
             }
           }
         }
@@ -336,9 +334,13 @@ object ConsumerSpans {
           .withSpanKind(SpanKind.Client)
           .withFinalizationStrategy(setup.finalizationStrategy)
           .addAttributes(attributes ++ config.constAttributes ++ setup.attributes)
-          .build
-          .surround(fa)
+          .pipe(builder => surround(builder)(fa))
       }
+
+    private def surround[A](builder: SpanBuilder[F])(fa: F[A]): F[A] =
+      OperationLifecycle.run(
+        builder.build.resource.map(res => OperationScope[F, A](res.trace, _ => Concurrent[F].unit))
+      )(fa)
 
     private def processSpanBuilder[K: KafkaMessageKey, V](
         setup: KafkaTracer.Config.SpanSetup.Process,
