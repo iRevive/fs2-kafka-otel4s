@@ -146,4 +146,18 @@ final class OperationObserverSuite extends CatsEffectSuite {
       assertEquals(log, Vector("inner", "outer"))
     }
   }
+  test("a synchronous completion callback failure still completes the other observer") {
+    val failure = new IllegalStateException("callback construction")
+    for {
+      completed <- Ref.of[IO, Boolean](false)
+      outer = observer(_ => completed.set(true))
+      inner = observer(_ => throw failure)
+      result <- OperationLifecycle.run(OperationObserver.resource(outer.followedBy(inner)))(IO.pure(42)).attempt
+      recorded <- completed.get
+    } yield {
+      assertEquals(result, Left(failure))
+      assert(recorded)
+    }
+  }
+
 }

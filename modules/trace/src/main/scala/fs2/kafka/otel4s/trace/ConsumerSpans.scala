@@ -224,10 +224,9 @@ object ConsumerSpans {
   private[trace] def apply[F[_]: Concurrent: Clock: Tracer: ContextManager](
       metadata: ConsumerMetadata.Provider[F],
       config: KafkaTracer.Config,
-      observation: KafkaObservation[F],
-      tracingEnabled: Boolean
+      observation: KafkaObservation[F]
   ): Impl[F] =
-    new Impl(metadata, config, observation, tracingEnabled)
+    new Impl(metadata, config, observation)
 
   private[trace] def noop[F[_]]: ConsumerSpans[F] =
     new Noop
@@ -248,36 +247,31 @@ object ConsumerSpans {
   private[trace] final class Impl[F[_]: Concurrent: Clock: Tracer: ContextManager](
       metadata: ConsumerMetadata.Provider[F],
       config: KafkaTracer.Config,
-      observation: KafkaObservation[F],
-      tracingEnabled: Boolean
+      observation: KafkaObservation[F]
   ) extends ConsumerSpans[F] {
 
     private def execute[A](
         operation: KafkaOperation,
-        context: KafkaOperationMetadata,
+        context: => KafkaOperationMetadata,
         setup: Option[KafkaTracer.Config.SpanSetup]
     )(builder: => F[SpanBuilder[F]])(fa: F[A]): F[A] = {
-      val metrics = observation.observer[A](operation, context)
-      setup match {
-        case None if !observation.enabled(operation) => fa
-        case None                                    => OperationLifecycle.run(OperationObserver.resource(metrics))(fa)
-        case Some(value)                             =>
-          builder.flatMap { span =>
-            val trace = TraceOperation.observer[F, A](span, value.finalizationStrategy)
-            OperationLifecycle.run(OperationObserver.resource(trace.followedBy(metrics)))(fa)
-          }
+      val trace = setup.traverse { value =>
+        builder.map(span => TraceOperation.observer[F, A](span, value.finalizationStrategy))
       }
+      runner.run(operation, context, trace)(fa)
     }
+
+    private val runner = new KafkaOperationRunner[F](observation)
 
     override def receive[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
       if (records.isEmpty) fa
       else
         metadata.get.flatMap { resolved =>
-          val context = KafkaRecordMetadata.consumer(records, resolved.groupId)
+          lazy val context = KafkaRecordMetadata.consumer(records, resolved.groupId)
           val spanContext =
-            if (tracingEnabled) Some(Semconv.receiveSpanContext(records, resolved.clientId, resolved.groupId)) else None
+            Some(Semconv.receiveSpanContext(records, resolved.clientId, resolved.groupId))
           val setup = spanContext.flatMap(config.receiveSpanSetup)
-          observation.delivered(KafkaRecordMetadata.deliveries(records), resolved.groupId) *>
+          runner.delivered(records, resolved.groupId) *>
             execute(KafkaOperation.Receive, context, setup)(
               recordTraceContextLinks(records.toList).map { links =>
                 val value = setup.get
@@ -304,7 +298,7 @@ object ConsumerSpans {
     override def process[K: KafkaMessageKey, V, A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] =
       metadata.get.flatMap { resolved =>
         val context =
-          if (tracingEnabled) Some(Semconv.processSpanContext(record, resolved.clientId, resolved.groupId)) else None
+          Some(Semconv.processSpanContext(record, resolved.clientId, resolved.groupId))
         val setup = context.flatMap(config.processSpanSetup)
         execute(KafkaOperation.Process, KafkaRecordMetadata.consumer(Chunk.singleton(record), resolved.groupId), setup)(
           processSpanBuilder(setup.get, record :: Nil).map(
@@ -321,8 +315,7 @@ object ConsumerSpans {
       else
         metadata.get.flatMap { resolved =>
           val context =
-            if (tracingEnabled) Some(Semconv.batchProcessSpanContext(records, resolved.clientId, resolved.groupId))
-            else None
+            Some(Semconv.batchProcessSpanContext(records, resolved.clientId, resolved.groupId))
           val setup = context.flatMap(config.batchProcessSpanSetup)
           execute(KafkaOperation.Process, KafkaRecordMetadata.consumer(records, resolved.groupId), setup)(
             processSpanBuilder(setup.get, records.toList).map(
@@ -342,7 +335,7 @@ object ConsumerSpans {
       else
         metadata.get.flatMap { resolved =>
           val context =
-            if (tracingEnabled) Some(Semconv.commitSpanContext(records, resolved.clientId, resolved.groupId)) else None
+            Some(Semconv.commitSpanContext(records, resolved.clientId, resolved.groupId))
           val setup = context.flatMap(config.commitSpanSetup)
           execute(KafkaOperation.Commit, KafkaRecordMetadata.consumer(records, resolved.groupId), setup)(
             Concurrent[F].pure(
@@ -362,8 +355,7 @@ object ConsumerSpans {
       else
         metadata.get.flatMap { resolved =>
           val context =
-            if (tracingEnabled) Some(Semconv.offsetCommitSpanContext(offsets, resolved.clientId, resolved.groupId))
-            else None
+            Some(Semconv.offsetCommitSpanContext(offsets, resolved.clientId, resolved.groupId))
           val setup = context.flatMap(config.commitSpanSetup)
           execute(KafkaOperation.Commit, KafkaRecordMetadata.offsets(offsets, resolved.groupId), setup)(
             Concurrent[F].pure(

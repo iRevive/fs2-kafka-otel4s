@@ -34,7 +34,9 @@ def consume(consumer: KafkaConsumer[IO, String, String])(
 disable signals independently; disabled providers are not initialized. This factory
 still requires both provider capabilities and key rendering evidence statically.
 Use the standalone factories if those capabilities are unavailable.
-Common server configuration overrides the endpoint on each enabled signal.
+Common server configuration replaces the constant endpoint on each enabled signal,
+including clearing a previously configured port. Per-operation trace attributes retain
+their usual precedence over constant attributes.
 Trace span suppression and custom attributes do not disable or label metrics.
 
 The producer handle exposes `produce`, `produceTransactionally`, and
@@ -61,8 +63,23 @@ def processOnly(record: ConsumerRecord[String, String])(
     .flatMap(_.process(record, Some("orders-workers"))(IO.println(record.value)))
 ```
 
-Create and reuse the metrics handle rather than allocating instruments per record.
-The metrics module provides explicit operation wrappers; automatic client binding is
-provided by the combined facade. Existing `KafkaTracer.create` and `.traced(config)`
+The metrics handle also binds clients directly, with no tracing capabilities or key
+rendering evidence:
+
+```scala mdoc:silent
+
+def consumeMetricsOnly(consumer: KafkaConsumer[IO, String, String])(
+    implicit mp: MeterProvider[IO]
+): IO[Nothing] =
+  KafkaMetrics.create[IO](metricsConfig, error => IO.println(s"Telemetry recording failed: $error"))
+    .flatMap(_.consumer(consumer).consumeRecord(record => IO.println(record.value)))
+```
+
+`metrics.producer(raw)` returns a `KafkaProducer.WithSettings` and retains metrics
+through serializer rebinding and transactions. `metrics.consumer(raw)` exposes the
+same consumer operation handle as the combined facade. Create and reuse the metrics
+handle rather than allocating instruments per record. Bind each producer once: binding
+a known library-instrumented producer again is rejected. Use the original raw client
+and the combined facade for both signals. Existing `KafkaTracer.create` and `.traced(config)`
 remain the tracing-only entry points. See [metric semantics](../reference/metrics.md)
 for boundaries, dimensions, and limitations.

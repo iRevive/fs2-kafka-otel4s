@@ -258,8 +258,7 @@ final class KafkaTracingErrorSuite extends KafkaTracingTestSupport {
         val spans = ProducerSpans[IO](
           ProducerMetadata.Provider.constant[IO](ProducerMetadata(None)),
           KafkaTracer.Config.default,
-          fs2.kafka.otel4s.internal.KafkaObservation.noop[IO],
-          true
+          fs2.kafka.otel4s.internal.KafkaObservation.noop[IO]
         )
         for {
           fiber <- spans

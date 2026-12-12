@@ -18,14 +18,10 @@ package fs2.kafka.otel4s
 
 import cats.effect.{Clock, Concurrent, Resource}
 import cats.syntax.all._
-import fs2.{Chunk, Stream}
 import fs2.kafka._
-import fs2.kafka.consumer.KafkaConsumeChunk.CommitNow
-import fs2.kafka.otel4s.internal.KafkaObservation
+import fs2.kafka.otel4s.internal.{KafkaObservation, KafkaConsumerOperations}
 import fs2.kafka.otel4s.metrics.KafkaMetrics
 import fs2.kafka.otel4s.trace._
-import org.apache.kafka.common.TopicPartition
-import org.apache.kafka.clients.consumer.OffsetAndMetadata
 import org.typelevel.otel4s.context.ContextManager
 import org.typelevel.otel4s.metrics.MeterProvider
 import org.typelevel.otel4s.trace.TracerProvider
@@ -81,13 +77,11 @@ object KafkaTelemetry {
     val metrics =
       config.metrics.map(c => config.server.fold(c) { case (address, port) => c.withServerAddress(address, port) })
     for {
-      observer <- metrics
-        .traverse(c => KafkaMetrics.create[F](c, reportError))
-        .map(_.fold(KafkaObservation.noop[F])(_.observation))
-      tracer <-
-        if (tracing.isEmpty && metrics.isEmpty) Concurrent[F].pure(KafkaTracer.noop[F])
-        else KafkaTracer.instrumented[F](tracing, observer)
-    } yield new Impl(tracer)
+      metricHandle <- metrics.traverse(c => KafkaMetrics.create[F](c, reportError))
+      tracer <- tracing.traverse(c =>
+        KafkaTracer.instrumented[F](c, metricHandle.fold(KafkaObservation.noop[F])(_.observation))
+      )
+    } yield new Impl(tracer, metricHandle)
   }
 
   def resource[F[_]: Concurrent: Clock: TracerProvider: MeterProvider: ContextManager](
@@ -95,11 +89,15 @@ object KafkaTelemetry {
       reportError: Throwable => F[Unit]
   ): Resource[F, KafkaTelemetry[F]] = Resource.eval(create(config, reportError))
 
-  private final class Impl[F[_]](tracer: KafkaTracer[F]) extends KafkaTelemetry[F] {
+  private final class Impl[F[_]: Concurrent](
+      tracer: Option[KafkaTracer.Instrumented[F]],
+      metrics: Option[KafkaMetrics[F]]
+  ) extends KafkaTelemetry[F] {
     def producer[K: KafkaMessageKey, V](
         producer: KafkaProducer.WithSettings[F, K, V]
     ): KafkaProducerTelemetry[F, K, V] = {
-      val traced = tracer.producer(producer)
+      val traced: KafkaProducer.WithSettings[F, K, V] =
+        tracer.fold(metrics.fold(producer)(_.producer(producer)))(_.producer(producer))
       new KafkaProducerTelemetry[F, K, V] {
         val underlying: KafkaProducer.WithSettings[F, K, V] = producer
         def produce(records: ProducerRecords[K, V]): F[F[ProducerResult[K, V]]] = traced.produce(records)
@@ -115,19 +113,11 @@ object KafkaTelemetry {
       }
     }
     def consumer[K: KafkaMessageKey, V](consumer: KafkaConsumer[F, K, V]): KafkaConsumerTelemetry[F, K, V] = {
-      val traced = tracer.consumer(consumer)
-      new KafkaConsumerTelemetry[F, K, V] {
-        val underlying: KafkaConsumer[F, K, V] = consumer
-        def process[A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] = traced.spans.process(record)(fa)
-        def processBatch[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-          traced.spans.processBatch(records)(fa)
-        def receive[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = traced.spans.receive(records)(fa)
-        def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] =
-          traced.spans.commitOffsets(offsets)(fa)
-        def consumeChunk(f: Chunk[ConsumerRecord[K, V]] => F[CommitNow]): F[Nothing] = traced.consumeChunkTraced(f)
-        def consumeRecord[A](f: ConsumerRecord[K, V] => F[A]): F[Nothing] = traced.consumeRecordTraced(f)
-        def records[A](f: CommittableConsumerRecord[F, K, V] => F[A]): Stream[F, A] = traced.recordsTraced(f)
-      }
+      tracer.fold(
+        metrics.fold(KafkaConsumerTelemetry.create(consumer, KafkaConsumerOperations.noop[F, K, V]))(
+          _.consumer(consumer)
+        )
+      )(_.consumerTelemetry(consumer))
     }
   }
 }
@@ -146,20 +136,4 @@ sealed trait KafkaProducerTelemetry[F[_], K, V] {
       key: KeySerializer[F, K2],
       value: ValueSerializer[F, V2]
   ): KafkaProducerTelemetry[F, K2, V2]
-}
-
-/** A consumer handle. Managed consume methods count delivery before handlers and commit only after successful
-  * processing. Primitive process/commit methods do not count delivery or add commits. Primitive receive marks an
-  * explicit delivery boundary; do not combine it with another receive wrapper for the same delivery. Raw underlying
-  * operations add no telemetry. Receive spans are delivery boundaries, not measured Java poll latency.
-  */
-sealed trait KafkaConsumerTelemetry[F[_], K, V] {
-  def underlying: KafkaConsumer[F, K, V]
-  def process[A](record: ConsumerRecord[K, V])(fa: F[A]): F[A]
-  def processBatch[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A]
-  def receive[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A]
-  def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A]
-  def consumeChunk(f: Chunk[ConsumerRecord[K, V]] => F[CommitNow]): F[Nothing]
-  def consumeRecord[A](f: ConsumerRecord[K, V] => F[A]): F[Nothing]
-  def records[A](f: CommittableConsumerRecord[F, K, V] => F[A]): Stream[F, A]
 }

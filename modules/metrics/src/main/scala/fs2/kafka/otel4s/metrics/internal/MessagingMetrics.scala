@@ -20,7 +20,13 @@ import cats.Applicative
 import cats.arrow.FunctionK
 import cats.effect.kernel.{MonadCancelThrow, Resource}
 import cats.syntax.all._
-import fs2.kafka.otel4s.internal.{ObservedOperation, OperationObserver, OperationStart, OperationOutcome}
+import fs2.kafka.otel4s.internal.{
+  ObservedOperation,
+  OperationObserver,
+  OperationStart,
+  OperationOutcome,
+  OperationCompletion
+}
 import org.typelevel.otel4s.{Attribute, Attributes}
 import org.typelevel.otel4s.metrics.{BucketBoundaries, Counter, Histogram, Meter}
 
@@ -58,25 +64,22 @@ private[otel4s] final class MessagingMetrics[F[_]: MonadCancelThrow] private (
   import MessagingMetrics._
 
   def observer[A](operation: MessagingOperation, dimensions: MetricDimensions): OperationObserver[F, A] = {
+    new OperationObserver[F, A] {
+      def start(time: OperationStart): Resource[F, ObservedOperation[F, A]] =
+        Resource.pure(ObservedOperation(FunctionK.id[F], completion => completed(operation, dimensions, completion)))
+    }
+  }
+
+  def completed[A](
+      operation: MessagingOperation,
+      dimensions: MetricDimensions,
+      completion: OperationCompletion[A]
+  ): F[Unit] = safely {
     val base = attributes(operation.name, dimensions) ++
       (if (operation == MessagingOperation.Process) Attributes.empty
        else Attributes(Attribute("messaging.operation.type", operation.operationType)))
     val histogram = if (operation == MessagingOperation.Process) processDuration else operationDuration
-    new OperationObserver[F, A] {
-      def start(time: OperationStart): Resource[F, ObservedOperation[F, A]] =
-        Resource.pure(
-          ObservedOperation(
-            FunctionK.id[F],
-            completion =>
-              safely(
-                histogram.record(
-                  completion.time.elapsed.toNanos.toDouble / 1e9,
-                  base ++ outcomeAttributes(completion.outcome)
-                )
-              )
-          )
-        )
-    }
+    histogram.record(completion.time.elapsed.toNanos.toDouble / 1e9, base ++ outcomeAttributes(completion.outcome))
   }
 
   /** Call once per delivery at the chosen application boundary, before processing. Empty deliveries emit nothing. */
@@ -92,8 +95,10 @@ private[otel4s] final class MessagingMetrics[F[_]: MonadCancelThrow] private (
 
   // Do not retry: a failed measurement effect may have recorded before failing. Diagnostics cannot replace business
   // outcomes or recursively report through the failing instrument. Factory/acquisition failures remain visible.
-  private def safely(fa: F[Unit]): F[Unit] =
-    fa.handleErrorWith(error => Applicative[F].unit.flatMap(_ => reportError(error)).attempt.void)
+  private def safely(fa: => F[Unit]): F[Unit] =
+    Applicative[F].unit
+      .flatMap(_ => fa)
+      .handleErrorWith(error => Applicative[F].unit.flatMap(_ => reportError(error)).attempt.void)
 }
 
 private[otel4s] object MessagingMetrics {

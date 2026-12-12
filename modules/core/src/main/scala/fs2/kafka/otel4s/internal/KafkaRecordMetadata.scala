@@ -17,7 +17,7 @@
 package fs2.kafka.otel4s.internal
 
 import fs2.Chunk
-import fs2.kafka.{ConsumerRecord, ProducerRecords}
+import fs2.kafka.{ConsumerRecord, ProducerRecords, ProducerResult}
 import org.apache.kafka.common.TopicPartition
 import org.apache.kafka.clients.consumer.OffsetAndMetadata
 
@@ -29,6 +29,12 @@ private[otel4s] object KafkaRecordMetadata {
     )
   def producer[K, V](records: ProducerRecords[K, V]): KafkaOperationMetadata =
     KafkaOperationMetadata(records.iterator.map(r => KafkaDestination(r.topic, r.partition.map(_.toString))).toSet)
+  def producerResult[K, V](records: ProducerRecords[K, V], result: ProducerResult[K, V]): KafkaOperationMetadata =
+    if (result.isEmpty) producer(records)
+    else
+      KafkaOperationMetadata(result.iterator.map { case (_, metadata) =>
+        KafkaDestination(metadata.topic(), Some(metadata.partition().toString))
+      }.toSet)
   def offsets(values: Map[TopicPartition, OffsetAndMetadata], group: Option[String]): KafkaOperationMetadata =
     KafkaOperationMetadata(
       values.keysIterator.map(p => KafkaDestination(p.topic(), Some(p.partition().toString))).toSet,

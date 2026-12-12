@@ -56,6 +56,30 @@ lazy val munitDependencies = Def.settings(
   )
 )
 
+lazy val compatibilityCheck =
+  taskKey[Unit]("Check binary compatibility, requiring an actual previous artifact baseline")
+
+lazy val compatibilitySettings = Def.settings(
+  mimaPreviousArtifacts ++= sys.props
+    .get("fs2.kafka.otel4s.compatibility.baseline")
+    .map { baseline =>
+      organization.value %% moduleName.value % baseline
+    }
+    .toSet,
+  compatibilityCheck := Def
+    .taskDyn[Unit] {
+      if (mimaPreviousArtifacts.value.isEmpty)
+        Def.task[Unit] {
+          throw new MessageOnlyException(
+            "No binary compatibility baseline is configured for " + moduleName.value +
+              ". Configure a published baseline before claiming compatibility."
+          )
+        }
+      else Def.task { mimaReportBinaryIssues.value }
+    }
+    .value,
+)
+
 lazy val root = tlCrossRootProject.aggregate(
   core,
   metrics,
@@ -67,6 +91,7 @@ lazy val root = tlCrossRootProject.aggregate(
 lazy val core = project
   .in(file("modules/core"))
   .settings(munitDependencies)
+  .settings(compatibilitySettings)
   .settings(
     name := "fs2-kafka-otel4s-core",
     libraryDependencies ++= Seq(
@@ -79,6 +104,7 @@ lazy val trace = project
   .enablePlugins(BuildInfoPlugin)
   .in(file("modules/trace"))
   .settings(munitDependencies)
+  .settings(compatibilitySettings)
   .settings(
     name := "fs2-kafka-otel4s-trace",
     libraryDependencies ++= Seq(
@@ -100,6 +126,7 @@ lazy val metrics = project
   .enablePlugins(BuildInfoPlugin)
   .in(file("modules/metrics"))
   .settings(munitDependencies)
+  .settings(compatibilitySettings)
   .settings(
     name := "fs2-kafka-otel4s-metrics",
     buildInfoPackage := "fs2.kafka.otel4s.metrics",
@@ -115,6 +142,7 @@ lazy val metrics = project
 lazy val telemetry = project
   .in(file("modules/telemetry"))
   .settings(munitDependencies)
+  .settings(compatibilitySettings)
   .settings(
     name := "fs2-kafka-otel4s",
     libraryDependencies += "org.typelevel" %% "otel4s-oteljava-testkit" % Versions.otel4s % Test,

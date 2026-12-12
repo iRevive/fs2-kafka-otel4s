@@ -17,13 +17,10 @@
 package fs2.kafka.otel4s.trace
 
 import cats.effect.Clock
-import fs2.kafka.otel4s.internal.KafkaObservation
+import fs2.kafka.otel4s.internal.{KafkaObservation, KafkaProducerBinding, KafkaProducerClient}
 
-import cats.{Applicative, Parallel}
+import cats.Applicative
 import cats.effect.{Concurrent, Resource}
-import cats.effect.kernel.instances.spawn
-import cats.syntax.all._
-import fs2.Chunk
 import fs2.kafka._
 import org.apache.kafka.clients.consumer.{ConsumerGroupMetadata, OffsetAndMetadata}
 import org.apache.kafka.common.{Metric, MetricName, PartitionInfo, TopicPartition}
@@ -152,18 +149,14 @@ object TracedKafkaProducer {
       underlying: KafkaProducer.WithSettings[F, K, V],
       config: KafkaTracer.Config,
       observation: KafkaObservation[F],
-      tracingEnabled: Boolean,
-  ) extends TracedKafkaProducer[F, K, V] {
-
-    private implicit val parallel: Parallel[F] = spawn.parallelForGenSpawn[F, Throwable]
+  ) extends TracedKafkaProducer[F, K, V]
+      with KafkaProducerBinding {
 
     override val spans: ProducerSpans.Impl[F] =
       ProducerSpans[F](
-        if (tracingEnabled) ProducerMetadata.Provider.fromProducer(underlying)
-        else ProducerMetadata.Provider.constant(ProducerMetadata(None)),
+        ProducerMetadata.Provider.fromProducer(underlying),
         config,
-        observation,
-        tracingEnabled
+        observation
       )
 
     override def injectHeaders(record: ProducerRecord[K, V]): F[ProducerRecord[K, V]] =
@@ -175,63 +168,22 @@ object TracedKafkaProducer {
     override def produce(records: ProducerRecords[K, V]): F[F[ProducerResult[K, V]]] =
       spans.produce(records)(underlying.produce)
 
+    private val client =
+      new KafkaProducerClient[F, K, V](underlying, records => spans.produce(records)(underlying.produce))
+
     override def produceAndCommitTransactionally(
         records: TransactionalProducerRecords[F, K, V]
-    ): F[ProducerResult[K, V]] = {
-      if (records.isEmpty) {
-        underlying.produceAndCommitTransactionally(records)
-      } else {
-        val grouped =
-          records.foldLeft(
-            Map.empty[
-              KafkaCommitter[F],
-              (Map[TopicPartition, OffsetAndMetadata], Chunk[ProducerRecord[K, V]])
-            ]
-          ) { case (acc, recordBatch) =>
-            val offset = recordBatch.offset
-            val committer = offset.committer
-            val nextOffsets = acc
-              .get(committer)
-              .map(_._1)
-              .getOrElse(Map.empty)
-              .updatedWith(offset.topicPartition) {
-                case existing @ Some(current) if current.offset >= offset.offsetAndMetadata.offset =>
-                  existing
-                case Some(_) | None =>
-                  Some(offset.offsetAndMetadata)
-              }
-            val nextRecords =
-              acc.get(committer).map(_._2).getOrElse(Chunk.empty) ++ recordBatch.records
+    ): F[ProducerResult[K, V]] =
+      client.produceAndCommitTransactionally(records)
 
-            acc.updated(committer, nextOffsets -> nextRecords)
-          }
-
-        transaction.surround {
-          Chunk
-            .from(grouped.toList)
-            .parFlatTraverse { case (committer, offsets) =>
-              for {
-                metadata <- committer.metadata
-                result <- produce(offsets._2).flatten
-                _ <- sendOffsetsToTransaction(offsets._1, metadata)
-              } yield result
-            }
-        }
-      }
-    }
+    override def produceTransactionally(records: ProducerRecords[K, V]): F[ProducerResult[K, V]] =
+      client.produceTransactionally(records)
 
     override def sendOffsetsToTransaction(
         offsets: Map[TopicPartition, OffsetAndMetadata],
         groupMetadata: ConsumerGroupMetadata
     ): F[Unit] =
       underlying.sendOffsetsToTransaction(offsets, groupMetadata)
-
-    override def produceTransactionally(records: ProducerRecords[K, V]): F[ProducerResult[K, V]] =
-      if (records.isEmpty) {
-        underlying.produceTransactionally(records)
-      } else {
-        transaction.surround(produce(records).flatten)
-      }
 
     override def initTransactions: F[Unit] =
       underlying.initTransactions
@@ -256,8 +208,7 @@ object TracedKafkaProducer {
       new Impl[F, K2, V2](
         underlying.withSerializers(keySerializer, valueSerializer),
         config,
-        observation,
-        tracingEnabled
+        observation
       )
     }
 
@@ -268,14 +219,18 @@ object TracedKafkaProducer {
       new Impl[F, K2, V2](
         underlying.withSerializers(keySerializer, valueSerializer),
         config,
-        observation,
-        tracingEnabled
+        observation
       )
 
   }
 
   final private class Noop[F[_]: Applicative, K, V](underlying: KafkaProducer.WithSettings[F, K, V])
-      extends TracedKafkaProducer[F, K, V] {
+      extends TracedKafkaProducer[F, K, V]
+      with KafkaProducerBinding {
+    override def hasInstrumentation: Boolean = underlying match {
+      case bound: KafkaProducerBinding => bound.hasInstrumentation
+      case _                           => false
+    }
 
     override val spans: ProducerSpans[F] = ProducerSpans.noop[F]
 

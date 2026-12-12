@@ -37,18 +37,26 @@ private[otel4s] final case class KafkaOperationMetadata(
 /** A signal-neutral bridge used by client instrumentation. Concrete metrics types never enter the tracing module. */
 private[otel4s] trait KafkaObservation[F[_]] {
   def enabled(operation: KafkaOperation): Boolean
-  def observer[A](operation: KafkaOperation, metadata: KafkaOperationMetadata): OperationObserver[F, A]
-  def delivered(counts: Map[KafkaDestination, Long], group: Option[String]): F[Unit]
+  def observer[A](
+      operation: KafkaOperation,
+      metadata: => KafkaOperationMetadata,
+      resultMetadata: A => KafkaOperationMetadata
+  ): OperationObserver[F, A]
+  def delivered(counts: => Map[KafkaDestination, Long], group: Option[String]): F[Unit]
 }
 
 private[otel4s] object KafkaObservation {
   def noop[F[_]: Applicative]: KafkaObservation[F] = new KafkaObservation[F] {
     def enabled(operation: KafkaOperation): Boolean = false
-    def observer[A](operation: KafkaOperation, metadata: KafkaOperationMetadata): OperationObserver[F, A] =
+    def observer[A](
+        operation: KafkaOperation,
+        metadata: => KafkaOperationMetadata,
+        resultMetadata: A => KafkaOperationMetadata
+    ): OperationObserver[F, A] =
       new OperationObserver[F, A] {
         def start(time: OperationStart): Resource[F, ObservedOperation[F, A]] =
           Resource.pure(ObservedOperation(FunctionK.id[F], _ => Applicative[F].unit))
       }
-    def delivered(counts: Map[KafkaDestination, Long], group: Option[String]): F[Unit] = Applicative[F].unit
+    def delivered(counts: => Map[KafkaDestination, Long], group: Option[String]): F[Unit] = Applicative[F].unit
   }
 }

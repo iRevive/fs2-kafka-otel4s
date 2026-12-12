@@ -16,16 +16,15 @@
 
 package fs2.kafka.otel4s.trace
 
-import cats.Parallel
 import cats.effect.{Clock, Concurrent}
 import org.typelevel.otel4s.context.ContextManager
-import fs2.kafka.otel4s.internal.KafkaObservation
-import cats.effect.kernel.instances.spawn
+import fs2.kafka.otel4s.internal.{KafkaObservation, KafkaConsumerClient, KafkaConsumerOperations}
 import cats.syntax.all._
 import fs2.{Chunk, Stream}
 import fs2.kafka.consumer.KafkaConsumeChunk.CommitNow
-import fs2.kafka.{CommittableConsumerRecord, CommittableOffsetBatch, ConsumerRecord, KafkaConsumer}
+import fs2.kafka.{CommittableConsumerRecord, ConsumerRecord, KafkaConsumer}
 import org.typelevel.otel4s.trace.Tracer
+import fs2.kafka.otel4s.KafkaConsumerTelemetry
 
 /** A consumer-bound tracing handle for `fs2-kafka`.
   *
@@ -202,76 +201,34 @@ object TracedKafkaConsumer {
   final private[otel4s] class Impl[F[_]: Concurrent: Clock: Tracer: ContextManager, K: KafkaMessageKey, V](
       override val underlying: KafkaConsumer[F, K, V],
       config: KafkaTracer.Config,
-      observation: KafkaObservation[F],
-      tracingEnabled: Boolean
+      observation: KafkaObservation[F]
   ) extends TracedKafkaConsumer[F, K, V] {
-
-    private implicit val parallel: Parallel[F] = spawn.parallelForGenSpawn[F, Throwable]
 
     private val spanCore =
       ConsumerSpans[F](
-        if (tracingEnabled) ConsumerMetadata.Provider.fromConsumer(underlying)
-        else ConsumerMetadata.Provider.constant(ConsumerMetadata(None, underlying.settings.properties.get("group.id"))),
+        ConsumerMetadata.Provider.fromConsumer(underlying),
         config,
-        observation,
-        tracingEnabled
+        observation
       )
 
     override val spans: ConsumerSpans[F] = spanCore
 
-    override def consumeChunkTraced(
-        chunkProcessor: Chunk[ConsumerRecord[K, V]] => F[CommitNow]
-    ): F[Nothing] = {
-      def handleChunk(chunk: Chunk[CommittableConsumerRecord[F, K, V]]): F[Unit] = {
-        val (offsets, records) = offsetsAndRecords(chunk)
-
-        spans.receiveCommittable(chunk)(Concurrent[F].unit) >> spans.processBatch(records)(chunkProcessor(records)) >>
-          spanCore.commit(records)(offsets.commit)
-      }
-
-      handleChunkImpl(handleChunk)
+    private val operations = new KafkaConsumerOperations[F, K, V] {
+      def process[A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] = spans.process(record)(fa)
+      def processBatch[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = spans.processBatch(records)(fa)
+      def receive[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = spans.receive(records)(fa)
+      def commit[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = spanCore.commit(records)(fa)
+      def commitOffsets[A](
+          offsets: Map[org.apache.kafka.common.TopicPartition, org.apache.kafka.clients.consumer.OffsetAndMetadata]
+      )(fa: F[A]): F[A] = spans.commitOffsets(offsets)(fa)
     }
+    private val client = new KafkaConsumerClient[F, K, V](underlying, operations)
+    private[otel4s] def telemetry: KafkaConsumerTelemetry[F, K, V] =
+      KafkaConsumerTelemetry.create(underlying, operations)
 
-    override def consumeRecordTraced[A](recordProcessor: ConsumerRecord[K, V] => F[A]): F[Nothing] = {
-      def handleChunk(chunk: Chunk[CommittableConsumerRecord[F, K, V]]): F[Unit] = {
-        val (offsets, records) = offsetsAndRecords(chunk)
-
-        spans.receiveCommittable(chunk)(Concurrent[F].unit) >>
-          records.traverseVoid(record => spans.process(record)(recordProcessor(record))) >>
-          spanCore.commit(records)(offsets.commit)
-      }
-
-      handleChunkImpl(handleChunk)
-    }
-
-    private def offsetsAndRecords(
-        chunk: Chunk[CommittableConsumerRecord[F, K, V]]
-    ): (CommittableOffsetBatch[F], Chunk[ConsumerRecord[K, V]]) =
-      chunk.mapAccumulate(CommittableOffsetBatch.empty[F])((offsetBatch, committableRecord) =>
-        (offsetBatch.updated(committableRecord.offset), committableRecord.record)
-      )
-
-    private def handleChunkImpl(handleChunk: Chunk[CommittableConsumerRecord[F, K, V]] => F[Unit]) =
-      underlying.partitionedStream
-        .map(_.chunks.evalMap(handleChunk))
-        .parJoinUnbounded
-        .drain
-        .compile
-        .onlyOrError
-
-    override def recordsTraced[A](
-        f: CommittableConsumerRecord[F, K, V] => F[A]
-    ): Stream[F, A] =
-      underlying.partitionedStream
-        .map(
-          _.chunks
-            .flatMap { chunk =>
-              Stream
-                .eval(spans.receiveCommittable(chunk)(Concurrent[F].pure(chunk)))
-                .flatMap(records => Stream.chunk(records).evalMap(record => spans.process(record)(f(record))))
-            }
-        )
-        .parJoinUnbounded
+    override def consumeChunkTraced(f: Chunk[ConsumerRecord[K, V]] => F[CommitNow]): F[Nothing] = client.consumeChunk(f)
+    override def consumeRecordTraced[A](f: ConsumerRecord[K, V] => F[A]): F[Nothing] = client.consumeRecord(f)
+    override def recordsTraced[A](f: CommittableConsumerRecord[F, K, V] => F[A]): Stream[F, A] = client.records(f)
 
   }
 

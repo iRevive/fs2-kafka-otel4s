@@ -14,7 +14,8 @@ a separate adapter and are not exported by this module.
 Durations use the recommended explicit boundaries: 0.005, 0.01, 0.025, 0.05, 0.075,
 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, and 10 seconds. Trace and metric operation
 observers share an epoch anchor, monotonic elapsed time, and business outcome.
-Recording overhead is excluded from that elapsed time. Metrics remain active when
+Recording overhead is excluded from that elapsed time. Library-owned completion and
+exception events use the same frozen end timestamp. Metrics remain active when
 spans are disabled or unsampled. Error measurements add `error.type`; cancellation
 uses `canceled`. Custom span finalization does not reclassify metric outcomes.
 
@@ -53,14 +54,38 @@ Consumer group and explicitly configured server endpoint may be included.
 Concrete destination names are omitted by default. Opt into bounded topic names with
 `withDestinationNames`, or use `withDestinationMapping` to return a
 `KafkaMetrics.Destination.Template`. A template suppresses concrete destination and
-partition dimensions. Multi-topic operations omit destination and partition; a single
-known partition is retained only with a concrete destination name.
+partition dimensions. Multi-topic operations retain a template only when every topic
+maps to the same template; they omit concrete destination and partition. A single
+known partition is retained only with a concrete destination name. Successful sends
+use acknowledgment metadata when available; failed or canceled sends retain input
+metadata without inventing broker-assigned partitions.
 Keys, offsets, client IDs, batch sizes, and arbitrary trace attributes are excluded.
 Applications remain responsible for keeping configured group, endpoint, and destination
-values bounded. Attribute mappings are evaluated at operation acquisition or event recording.
+values bounded. Attribute mappings are evaluated at operation completion or delivery/attempt recording.
+Keep mapping functions deterministic; disabled metrics do not evaluate their metadata
+or destination mapping.
 
 The factory requires an application-owned diagnostic sink. Runtime metric writes and
 destination mapping failures are reported once and contained; failed writes are never
 retried because they may already have recorded. Diagnostic failures are contained too.
 Use a bounded sink independent of these instruments. Instrument creation errors remain
 visible to the caller. Tracing setup/finalizer failures retain their tracing API behavior.
+
+## Instrumentation ownership
+
+The shared core owns submission/awaiting, managed consumer streams, and transaction
+orchestration. Signal adapters prepare observer state and record completion; neither
+signal separately runs the handler or acknowledgment. The combined facade skips
+tracing adapters entirely when tracing is disabled.
+
+Bind the original producer once. The library rejects another binding around a known
+library-instrumented producer, preventing a second logical send owner. This guard
+cannot identify arbitrary third-party wrappers or Java-agent instrumentation. Choose
+one layer to own each send/delivery metric and disable overlapping instrumentation
+when using an agent. Explicit nested process wrappers still describe separate
+invocations; delivery primitives remain caller-owned boundaries.
+
+Raw per-record send callbacks and actual poll intervals are hidden by the external
+fs2-kafka API. Completing physical send/poll instrumentation requires hooks in that
+upstream implementation. This module preserves logical await timing until those hooks
+exist; it does not install an internal background await or infer physical completion.

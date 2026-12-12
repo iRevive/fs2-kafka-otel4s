@@ -42,7 +42,7 @@ private[otel4s] object TraceOperation {
           .makeCase(builder.withStartTimestamp(time.epoch).build.startUnmanaged) { (span, outcome) =>
             ended.getAndSet(true).flatMap {
               case true  => Concurrent[F].unit
-              case false => SpanFinalization.run(span, finalization, outcome).guarantee(span.end)
+              case false => SpanFinalization.run(span, finalization, outcome, None).guarantee(span.end)
             }
           }
           .evalMap { span =>
@@ -53,8 +53,11 @@ private[otel4s] object TraceOperation {
                   ended.getAndSet(true).flatMap {
                     case true  => Concurrent[F].unit
                     case false =>
-                      (completion.result.traverse_(value => span.addAttributes(onSuccess(value))) *>
-                        SpanFinalization.run(span, finalization, completion.outcome))
+                      Concurrent[F].unit
+                        .flatMap { _ =>
+                          completion.result.traverse_(value => span.addAttributes(onSuccess(value))) *>
+                            SpanFinalization.run(span, finalization, completion.outcome, Some(completion.time.end))
+                        }
                         .guarantee(span.end(completion.time.end))
                   }
               )

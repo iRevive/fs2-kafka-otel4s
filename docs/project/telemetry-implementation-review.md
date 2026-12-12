@@ -1,7 +1,7 @@
 # Telemetry implementation review
 
 Reviewed implementation: `9f80ec3e0f98c9fa60c405ec39bce5cf8ddc8b0f`.
-Review date: 2026-12-12. This is an analysis of that snapshot; the findings below have not been fixed by this review.
+Review date: 2026-12-12. The findings below describe that snapshot. The follow-up section records the later implementation fixes and remaining upstream/release prerequisites.
 
 Keep separate tracing and metrics artifacts, with the combined facade as an optional convenience. The shared lifecycle is a useful foundation. I would **not freeze the current implementation for binary compatibility yet**: four expectation-based probes expose concrete defects or missing enrichment, and send completion and module ownership need explicit decisions before upstream integration.
 
@@ -195,3 +195,27 @@ Recommended order:
 3. Settle callback versus logical-await timing and implement private upstream send/poll hooks with explicit signal ownership.
 4. Move orchestration behind a neutral internal boundary and settle the public handle integration shape.
 5. Establish real compatibility baselines and downstream linkage tests, then freeze the API.
+
+## Follow-up implementation
+
+The four reproduced findings are now fixed and their probes are permanent passing regression tests. The follow-up also implements the supporting ownership changes that can be made in this repository:
+
+| Finding | Follow-up status |
+| --- | --- |
+| 1: finalizer leaks | Fixed. Strategy guards/bodies, result annotation, acquisition unwinding, and synchronous observer callback failures cannot skip owned cleanup. |
+| 2: stale server port | Fixed. Replacing the constant endpoint removes both old endpoint attributes. Per-operation trace attributes retain their documented precedence. |
+| 3: common template | Fixed. All distinct topics are projected; a shared template is retained, while mixed, missing, or concrete multi-topic mappings remain omitted. |
+| 4: acknowledgment dimensions | Fixed. A typed successful-result projection enriches send dimensions without casts. Missing results retain input metadata. |
+| 5: physical completion | Upstream prerequisite. The existing logical submission/await contract remains explicit and unchanged; no background acknowledgment is introduced. |
+| 6: orchestration ownership | Moved into core. `KafkaOperationRunner` owns regular/deferred execution, `KafkaProducerClient` owns transactions, and `KafkaConsumerClient` owns managed delivery/processing/commits. Signal adapters prepare observers. `KafkaMetrics` now binds clients directly without tracing capabilities or key evidence. The facade does not construct tracing adapters when tracing is disabled. |
+| 7: duplicate instrumentation | Known producer bindings are rejected before another lifecycle owner is installed, including bindings hidden behind library no-op wrappers. Delivery remains explicitly owned. Arbitrary external wrappers and Java-agent coexistence still require upstream coordination and integration testing. |
+| 8: disabled metadata work | Operation metadata and delivery payloads are lazy. Disabled metrics do not project dimensions or group delivery records. An allocation benchmark remains an upstream integration prerequisite. |
+| 9: completion event time | Fixed. Completion and exception events use the frozen operation end through the portable span API. Slow-observer timestamp expectations cover this behavior. Unsampled spans skip stack-trace rendering. |
+
+Metric write construction is also suspended inside the recording error handler, so both synchronous construction errors and failed write effects are contained and diagnosed without replacing business results. Instrument creation errors remain visible.
+
+The consumer handle keeps its existing fully qualified name, but now resides in the core artifact so standalone metrics can expose it. New internal cross-module signatures intentionally break compatibility with the earlier 0.4 development snapshot: do not mix these development artifact sets. Root release notes describe the migration and remain local as requested.
+
+A strict `compatibilityCheck` task now refuses an empty baseline rather than reporting a meaningless success. The [compatibility policy](compatibility-policy.md) describes selecting an actual published baseline and the downstream precompiled-consumer and mixed-module checks required before a compatibility promise. A released baseline, physical send/poll hooks inside fs2-kafka, and agent coexistence testing cannot be supplied by an adapter around the current external client API.
+
+Follow-up validation passed on Scala 2.13.18 and 3.3.7: core 29, trace 174, metrics 28, and telemetry 19 tests per version (500 total). Formatting, headers, compiled public examples, all four modules' Scaladoc, generated workflow checks, and POM generation passed. Packaged artifacts contain no duplicate classes; the consumer API appears only in core, and metrics production dependencies contain neither tracing nor a Java backend. The strict compatibility gate was exercised and failed as intended because no baseline is configured. This is not a binary compatibility result. The existing untracked draft-link warning remains; live Kafka, Java-agent integration, allocation benchmarks, and Java 17 validation did not run.

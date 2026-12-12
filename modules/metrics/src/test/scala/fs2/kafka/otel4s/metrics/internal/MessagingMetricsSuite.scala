@@ -544,4 +544,31 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
       }
     }
   }
+  test("synchronous metric write construction errors are contained and diagnosed once") {
+    OtelJavaTestkit.inMemory[IO]().use { testkit =>
+      val enabled = new java.util.concurrent.atomic.AtomicBoolean(false)
+      val failure = new IllegalStateException("write construction")
+      val lift = new cats.mtl.LiftValue[IO, IO] {
+        def applicativeF: Applicative[IO] = Applicative[IO]
+        def applicativeG: Applicative[IO] = Applicative[IO]
+        def apply[A](fa: IO[A]): IO[A] = if (enabled.get()) throw failure else fa
+      }
+      for {
+        reports <- Ref.of[IO, List[Throwable]](Nil)
+        meter <- testkit.meterProvider.get("fs2.kafka")
+        metrics <- MessagingMetrics.create(meter.liftTo[IO](implicitly, implicitly, lift), e => reports.update(e :: _))
+        _ <- IO(enabled.set(true))
+        result <- OperationLifecycle.run(
+          OperationObserver.resource(metrics.observer[Int](MessagingOperation.Process, dimensions))
+        )(IO.pure(42))
+        reported <- reports.get
+        data <- testkit.collectMetrics
+      } yield {
+        assertEquals(result, 42)
+        assertEquals(reported, List(failure))
+        assertMetrics(data)
+      }
+    }
+  }
+
 }
