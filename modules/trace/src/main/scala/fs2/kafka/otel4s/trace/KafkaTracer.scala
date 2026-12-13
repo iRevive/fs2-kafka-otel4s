@@ -24,7 +24,6 @@ import org.typelevel.otel4s.semconv.attributes.{ErrorAttributes, ServerAttribute
 import org.typelevel.otel4s.context.ContextManager
 import org.typelevel.otel4s.trace.{StatusCode, Tracer, TracerProvider}
 import fs2.kafka.otel4s.internal.{KafkaObservation, OperationOutcome}
-import fs2.kafka.otel4s.KafkaConsumerTelemetry
 import org.typelevel.otel4s.{Attribute, Attributes}
 
 /** A [[KafkaTracer]] is created from an otel4s [[org.typelevel.otel4s.trace.TracerProvider]] using an instrumentation
@@ -462,16 +461,12 @@ object KafkaTracer {
   def create[F[_]: Concurrent: Clock: TracerProvider: ContextManager](
       config: Config
   ): F[KafkaTracer[F]] =
-    instrumented(config, KafkaObservation.noop[F]).widen[KafkaTracer[F]]
-
-  private[otel4s] trait Instrumented[F[_]] extends KafkaTracer[F] {
-    def consumerTelemetry[K: KafkaMessageKey, V](consumer: KafkaConsumer[F, K, V]): KafkaConsumerTelemetry[F, K, V]
-  }
+    instrumented(config, KafkaObservation.noop[F])
 
   private[otel4s] def instrumented[F[_]: Concurrent: Clock: TracerProvider: ContextManager](
       config: Config,
       observation: KafkaObservation[F]
-  ): F[Instrumented[F]] =
+  ): F[KafkaTracer[F]] =
     TracerProvider[F].tracer(config.tracerName).withVersion(BuildInfo.version).get.map { tracer =>
       implicit val t: Tracer[F] = tracer
       new Impl[F](config, observation)
@@ -495,9 +490,7 @@ object KafkaTracer {
   final private class Impl[F[_]: Concurrent: Clock: Tracer: ContextManager](
       config: Config,
       observation: KafkaObservation[F]
-  ) extends Instrumented[F] {
-    def consumerTelemetry[K: KafkaMessageKey, V](consumer: KafkaConsumer[F, K, V]): KafkaConsumerTelemetry[F, K, V] =
-      new TracedKafkaConsumer.Impl[F, K, V](consumer, config, observation).telemetry
+  ) extends KafkaTracer[F] {
 
     override def producer[K: KafkaMessageKey, V](
         producer: KafkaProducer.WithSettings[F, K, V]

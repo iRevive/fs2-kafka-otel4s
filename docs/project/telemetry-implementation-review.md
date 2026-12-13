@@ -210,7 +210,7 @@ The four reproduced findings are now fixed and their probes are permanent passin
 | 6: orchestration ownership | Moved into core. `KafkaOperationRunner` owns regular/deferred execution, `KafkaProducerClient` owns transactions, and `KafkaConsumerClient` owns managed delivery/processing/commits. Signal adapters prepare observers. `KafkaMetrics` now binds clients directly without tracing capabilities or key evidence. The facade does not construct tracing adapters when tracing is disabled. |
 | 7: duplicate instrumentation | Known producer bindings are rejected before another lifecycle owner is installed, including bindings hidden behind library no-op wrappers. Delivery remains explicitly owned. Arbitrary external wrappers and Java-agent coexistence still require upstream coordination and integration testing. |
 | 8: disabled metadata work | Operation metadata and delivery payloads are lazy. Disabled metrics do not project dimensions or group delivery records. An allocation benchmark remains an upstream integration prerequisite. |
-| 9: completion event time | Fixed. Completion and exception events use the frozen operation end through the portable span API. Slow-observer timestamp expectations cover this behavior. Unsampled spans skip stack-trace rendering. |
+| 9: completion event time | Policy clarified after the initial fix: events and exceptions use backend recording time, independently of operation end. Custom exception serialization and forced event timestamps were removed. A controlled backend clock verifies that event time can differ from the shared span-end/metric boundary; unsampled spans still skip stack-trace rendering. |
 
 Metric write construction is also suspended inside the recording error handler, so both synchronous construction errors and failed write effects are contained and diagnosed without replacing business results. Instrument creation errors remain visible.
 
@@ -219,3 +219,21 @@ The consumer handle keeps its existing fully qualified name, but now resides in 
 A strict `compatibilityCheck` task now refuses an empty baseline rather than reporting a meaningless success. The [compatibility policy](compatibility-policy.md) describes selecting an actual published baseline and the downstream precompiled-consumer and mixed-module checks required before a compatibility promise. A released baseline, physical send/poll hooks inside fs2-kafka, and agent coexistence testing cannot be supplied by an adapter around the current external client API.
 
 Follow-up validation passed on Scala 2.13.18 and 3.3.7: core 29, trace 174, metrics 28, and telemetry 19 tests per version (500 total). Formatting, headers, compiled public examples, all four modules' Scaladoc, generated workflow checks, and POM generation passed. Packaged artifacts contain no duplicate classes; the consumer API appears only in core, and metrics production dependencies contain neither tracing nor a Java backend. The strict compatibility gate was exercised and failed as intended because no baseline is configured. This is not a binary compatibility result. The existing untracked draft-link warning remains; live Kafka, Java-agent integration, allocation benchmarks, and Java 17 validation did not run.
+
+### Two-level API follow-up
+
+`KafkaMetrics` now separates factory/client binding from `ProducerMetrics` and
+`ConsumerMetrics` operation handles. Consumer group is bound once; metrics-only
+handles require no tracing identity or key renderer. `KafkaTelemetry` similarly
+exposes `ProducerTelemetry` and `ConsumerTelemetry` using explicit metadata providers.
+Its high-level clients delegate through those handles to the existing shared lifecycle,
+rather than composing separately owned tracing and metrics wrappers. The old internal
+tracing-to-consumer facade bridge was removed. These changes are intentional 0.4
+source/binary changes, documented in the uncommitted root release draft.
+
+Validation for this follow-up passed on Scala 2.13.18 and 3.3.7: 174 tracing,
+30 metrics, and 38 combined-telemetry tests per version (484 executions total).
+Formatting, sbt formatting, license headers, mdoc examples, and cross-version
+trace/metrics/telemetry Scaladoc generation passed. Mdoc retains the existing broken
+link warning in the untracked metrics implementation plan. No live Kafka/agent
+integration tests or binary compatibility baseline checks were run for this follow-up.

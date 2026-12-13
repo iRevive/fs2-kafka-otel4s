@@ -114,8 +114,13 @@ final class TraceOperationSuite extends KafkaTracingTestSupport {
       }
     }
   }
-  test("completion events retain the frozen end timestamp after slow observer recording") {
-    OtelJavaTestkit.inMemory[IO]().use { kit =>
+  test("event observation time is independent of the frozen operation completion time") {
+    val observed = new java.util.concurrent.atomic.AtomicLong(200.seconds.toNanos)
+    val backendClock = new io.opentelemetry.sdk.common.Clock {
+      def now(): Long = observed.get()
+      def nanoTime(): Long = observed.get()
+    }
+    OtelJavaTestkit.inMemory[IO](_.addTracerProviderCustomizer(_.setClock(backendClock))).use { kit =>
       implicit val cm: ContextManager[IO] = kit.contextManager
       for {
         now <- Ref.of[IO, FiniteDuration](10.seconds)
@@ -132,7 +137,12 @@ final class TraceOperationSuite extends KafkaTracingTestSupport {
           }
           val slow = new OperationObserver[IO, Int] {
             def start(time: OperationStart): Resource[IO, ObservedOperation[IO, Int]] =
-              Resource.pure(ObservedOperation(cats.arrow.FunctionK.id[IO], _ => now.set(100.seconds)))
+              Resource.pure(
+                ObservedOperation(
+                  cats.arrow.FunctionK.id[IO],
+                  _ => now.set(100.seconds) *> IO(observed.set(300.seconds.toNanos))
+                )
+              )
           }
           OperationLifecycle
             .run(
@@ -156,12 +166,12 @@ final class TraceOperationSuite extends KafkaTracingTestSupport {
                 .exactlyEvents(
                   EventExpectation
                     .name("exception")
-                    .timestamp(102.seconds)
+                    .timestamp(300.seconds)
                     .attributesSubset(
                       Attribute("exception.type", "java.lang.IllegalStateException"),
                       Attribute("exception.message", "finalizer")
                     ),
-                  EventExpectation.name("completed").timestamp(102.seconds).attributesEmpty
+                  EventExpectation.name("completed").timestamp(300.seconds).attributesEmpty
                 )
             )
           )

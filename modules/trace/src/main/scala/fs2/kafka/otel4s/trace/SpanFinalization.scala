@@ -16,20 +16,17 @@
 
 package fs2.kafka.otel4s.trace
 
-import java.io.{PrintWriter, StringWriter}
-import scala.concurrent.duration.FiniteDuration
-
 import cats.Semigroup
 import cats.effect.{MonadCancelThrow, Resource}
 import cats.syntax.all._
 import org.typelevel.otel4s.{Attribute, Attributes}
-import fs2.kafka.otel4s.internal.OperationOutcome
 import org.typelevel.otel4s.trace.{Span, SpanContext, SpanFinalizer, StatusCode}
 
 /** Span updates applied on operation completion. The library retains exclusive ownership of the end timestamp. Unlike
-  * an unrestricted callback, these updates cannot end the span or run arbitrary effects. Operation completion events,
-  * including exception events, use the same frozen end timestamp as the operation span and duration measurement.
-  * Exceptions thrown while selecting updates still propagate, but cannot skip ending the owned span.
+  * an unrestricted callback, these updates cannot end the span or run arbitrary effects. Events and exceptions retain
+  * the backend recording timestamp; they are not assigned the operation end timestamp. The span end and duration
+  * measurement share a completion boundary independently of event recording. Exceptions thrown while selecting updates
+  * still propagate, but cannot skip ending the owned span.
   */
 sealed trait SpanFinalization
 
@@ -62,43 +59,22 @@ object SpanFinalization {
   private[trace] def run[F[_]: MonadCancelThrow](
       span: Span[F],
       strategy: Strategy,
-      outcome: Resource.ExitCase,
-      timestamp: Option[FiniteDuration]
+      outcome: Resource.ExitCase
   ): F[Unit] = {
     def applyUpdate(update: SpanFinalization): F[Unit] = update match {
-      case ExceptionUpdate(error) =>
-        timestamp.fold(span.recordException(error))(time =>
-          span.isRecording.flatMap {
-            case true  => span.addEvent("exception", time, exceptionAttributes(error))
-            case false => MonadCancelThrow[F].unit
-          }
-        )
+      case ExceptionUpdate(error)                => span.recordException(error)
       case StatusUpdate(code, Some(description)) => span.setStatus(code, description)
       case StatusUpdate(code, None)              => span.setStatus(code)
       case AttributesUpdate(attributes)          => span.addAttributes(attributes)
       case NameUpdate(name)                      => span.updateName(name)
-      case EventUpdate(name, attributes)         =>
-        timestamp.fold(span.addEvent(name, attributes))(time => span.addEvent(name, time, attributes))
-      case LinkUpdate(context, attributes) => span.addLink(context, attributes)
-      case Combined(left, right)           => applyUpdate(left) *> applyUpdate(right)
+      case EventUpdate(name, attributes)         => span.addEvent(name, attributes)
+      case LinkUpdate(context, attributes)       => span.addLink(context, attributes)
+      case Combined(left, right)                 => applyUpdate(left) *> applyUpdate(right)
     }
     MonadCancelThrow[F].unit.flatMap { _ =>
       if (span.backend.meta.isEnabled) strategy.lift(outcome).fold(MonadCancelThrow[F].unit)(applyUpdate)
       else MonadCancelThrow[F].unit
     }
-  }
-
-  // The backend recordException API has no explicit timestamp. Build the standard exception event through the
-  // portable span API so recording/diagnostic overhead cannot move it beyond the shared operation end.
-  private def exceptionAttributes(error: Throwable): Attributes = {
-    val stack = new StringWriter
-    val writer = new PrintWriter(stack)
-    error.printStackTrace(writer)
-    writer.flush()
-    Attributes(
-      Attribute("exception.type", OperationOutcome.failureType(error)),
-      Attribute("exception.stacktrace", stack.toString)
-    ) ++ Option(error.getMessage).map(message => Attribute("exception.message", message))
   }
 
   // Create spans have no matching metric. Their resource-managed preparation lifecycle can use the public otel4s

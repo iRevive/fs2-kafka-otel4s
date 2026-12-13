@@ -65,10 +65,11 @@ final class KafkaTelemetryRegressionSuite extends KafkaTracingTestSupport {
             .withDestinationMapping(_ => Some(KafkaMetrics.Destination.Template("orders-{tenant}"))),
           IO.raiseError[Unit](_)
         )
-        _ <- metrics.processBatch(
-          Chunk(ConsumerRecord("orders-a", 0, 1L, "key", "value"), ConsumerRecord("orders-b", 0, 1L, "key", "value")),
-          None
-        )(IO.unit)
+        _ <- metrics
+          .consumerMetrics(None)
+          .processBatch(
+            Chunk(ConsumerRecord("orders-a", 0, 1L, "key", "value"), ConsumerRecord("orders-b", 0, 1L, "key", "value"))
+          )(IO.unit)
         data <- kit.collectMetrics
       } yield MetricExpectations.checkAll(
         data,
@@ -139,7 +140,9 @@ final class KafkaTelemetryRegressionSuite extends KafkaTracingTestSupport {
         metrics <- KafkaMetrics
           .create[IO](KafkaMetrics.Config.default.withDestinationNames(Set("orders")), IO.raiseError[Unit](_))
         producer = StubKafkaProducer.metadataOnly[String, String]()
-        await <- metrics.produce(ProducerRecords.one(ProducerRecord("orders", "key", "value")))(producer.produce)
+        await <- metrics.producerMetrics.produce(ProducerRecords.one(ProducerRecord("orders", "key", "value")))(
+          producer.produce
+        )
         _ <- await
         data <- kit.collectMetrics
       } yield MetricExpectations.checkAll(
@@ -182,10 +185,14 @@ final class KafkaTelemetryRegressionSuite extends KafkaTracingTestSupport {
         }
         for {
           metrics <- KafkaMetrics.create[IO](config, IO.raiseError[Unit](_))
-          _ <- metrics.processBatch(
-            Chunk(ConsumerRecord("orders-a", 0, 1L, "key", "value"), ConsumerRecord("orders-b", 0, 2L, "key", "value")),
-            None
-          )(IO.unit)
+          _ <- metrics
+            .consumerMetrics(None)
+            .processBatch(
+              Chunk(
+                ConsumerRecord("orders-a", 0, 1L, "key", "value"),
+                ConsumerRecord("orders-b", 0, 2L, "key", "value")
+              )
+            )(IO.unit)
           data <- kit.collectMetrics
         } yield MetricExpectations.checkAll(
           data,

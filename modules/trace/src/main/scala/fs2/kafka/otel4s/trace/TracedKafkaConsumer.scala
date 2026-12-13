@@ -24,7 +24,6 @@ import fs2.{Chunk, Stream}
 import fs2.kafka.consumer.KafkaConsumeChunk.CommitNow
 import fs2.kafka.{CommittableConsumerRecord, ConsumerRecord, KafkaConsumer}
 import org.typelevel.otel4s.trace.Tracer
-import fs2.kafka.otel4s.KafkaConsumerTelemetry
 
 /** A consumer-bound tracing handle for `fs2-kafka`.
   *
@@ -223,8 +222,6 @@ object TracedKafkaConsumer {
       )(fa: F[A]): F[A] = spans.commitOffsets(offsets)(fa)
     }
     private val client = new KafkaConsumerClient[F, K, V](underlying, operations)
-    private[otel4s] def telemetry: KafkaConsumerTelemetry[F, K, V] =
-      KafkaConsumerTelemetry.create(underlying, operations)
 
     override def consumeChunkTraced(f: Chunk[ConsumerRecord[K, V]] => F[CommitNow]): F[Nothing] = client.consumeChunk(f)
     override def consumeRecordTraced[A](f: ConsumerRecord[K, V] => F[A]): F[Nothing] = client.consumeRecord(f)

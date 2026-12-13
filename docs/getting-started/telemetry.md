@@ -50,6 +50,47 @@ primitives. Managed consumption records delivery, ends receive, processes, and
 commits after success. Primitive processing does not invent delivery or commits.
 Do not wrap the same delivery in another `receive` call.
 
+## Caller-owned operations
+
+The low-level handles do not need a Kafka client. Use `producerTelemetry(metadata)`
+and `consumerTelemetry(metadata)` when an application owns the send, receive,
+processing, or commit effects. Metadata must describe the client that produced the
+records or offsets. Reuse handles rather than creating instruments per record.
+
+```scala mdoc:silent
+import fs2.kafka.{ProducerRecords, ProducerResult}
+import fs2.kafka.otel4s.trace.{ConsumerMetadata, ProducerMetadata}
+
+// The callback must publish the prepared records it receives, including trace headers.
+def publishWithTelemetry(
+    telemetry: KafkaTelemetry[IO],
+    records: ProducerRecords[String, String],
+    send: ProducerRecords[String, String] => IO[IO[ProducerResult[String, String]]]
+): IO[ProducerResult[String, String]] = {
+  val operations = telemetry.producerTelemetry(
+    ProducerMetadata.Provider.constant[IO](ProducerMetadata(Some("orders-publisher")))
+  )
+  operations.produce(records)(send).flatten
+}
+
+def processWithTelemetry(
+    telemetry: KafkaTelemetry[IO],
+    record: ConsumerRecord[String, String]
+): IO[Unit] = {
+  val operations = telemetry.consumerTelemetry(
+    ConsumerMetadata.Provider.constant[IO](ConsumerMetadata(Some("orders-reader"), Some("orders-workers")))
+  )
+  operations.process(record)(IO.println(record.value))
+}
+```
+
+`ProducerTelemetry` exposes `produce` and the explicit `recordSendAttempt` hook.
+`ConsumerTelemetry` exposes `process` (plain or committable record), `processBatch`,
+`receive`, `receiveCommittable`, and `commitOffsets`. These primitives instrument the
+supplied effects; they do not automatically send, process, or commit messages. High-level
+`producer(raw)` and `consumer(raw)` bindings use the same low-level operations and
+shared completion owner. Do not layer standalone tracing and metrics wrappers around them.
+
 ## Metrics alone
 
 This path requires neither tracing, a context manager, nor `KafkaMessageKey`.
@@ -60,10 +101,18 @@ def processOnly(record: ConsumerRecord[String, String])(
     implicit mp: MeterProvider[IO]
 ): IO[Unit] =
   KafkaMetrics.create[IO](metricsConfig, error => IO.println(s"Telemetry recording failed: $error"))
-    .flatMap(_.process(record, Some("orders-workers"))(IO.println(record.value)))
+    .flatMap(_.consumerMetrics(Some("orders-workers")).process(record)(IO.println(record.value)))
 ```
 
-The metrics handle also binds clients directly, with no tracing capabilities or key
+`metrics.producerMetrics: ProducerMetrics[IO]` provides `produce` and
+`recordSendAttempt`. `metrics.consumerMetrics(groupId): ConsumerMetrics[IO]` provides
+`process`, `processBatch`, `receive`, `receiveCommittable`, and `commitOffsets`; the
+group is bound once. Producer metrics need no client identity: endpoint and destination
+policies come from factory configuration. These handles require no tracing metadata
+provider or key renderer. They instrument caller-owned effects just like the combined
+low-level handles.
+
+The metrics factory also binds clients directly, with no tracing capabilities or key
 rendering evidence:
 
 ```scala mdoc:silent

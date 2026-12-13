@@ -196,6 +196,8 @@ sealed trait ConsumerSpans[F[_]] {
     */
   def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A]
 
+  private[otel4s] def commit[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A]
+
 }
 
 object ConsumerSpans {
@@ -239,6 +241,8 @@ object ConsumerSpans {
     override def receiveCommittable[K: KafkaMessageKey, V, A](
         records: Chunk[CommittableConsumerRecord[F, K, V]]
     )(fa: F[A]): F[A] = fa
+
+    private[otel4s] def commit[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = fa
 
     override def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] = fa
 

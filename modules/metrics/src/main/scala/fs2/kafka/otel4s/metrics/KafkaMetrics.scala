@@ -40,18 +40,14 @@ sealed trait KafkaMetrics[F[_]] {
 
   /** Binds managed delivery, processing and commits to a consumer without tracing capabilities. */
   def consumer[K, V](raw: KafkaConsumer[F, K, V]): KafkaConsumerTelemetry[F, K, V]
-  def process[K, V, A](record: ConsumerRecord[K, V], groupId: Option[String])(fa: F[A]): F[A]
-  def processBatch[K, V, A](records: Chunk[ConsumerRecord[K, V]], groupId: Option[String])(fa: F[A]): F[A]
-  def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata], groupId: Option[String])(fa: F[A]): F[A]
-  def receive[K, V, A](records: Chunk[ConsumerRecord[K, V]], groupId: Option[String])(fa: F[A]): F[A]
-  def produce[K, V](records: ProducerRecords[K, V])(
-      send: ProducerRecords[K, V] => F[F[ProducerResult[K, V]]]
-  ): F[F[ProducerResult[K, V]]]
 
-  /** Records one actual per-record send attempt, after callback or synchronous send failure determines its outcome. Do
-    * not call for merely created records, serialization failures before send, or aggregate batch outcomes.
-    */
-  def recordSendAttempt(topic: String, partition: Option[Int], error: Option[Throwable]): F[Unit]
+  /** Low-level producer operations. Broker and destination policies come from this factory's configuration. */
+  def producerMetrics: ProducerMetrics[F]
+
+  /** Low-level consumer operations bound to the group that produced the records and offsets. */
+  def consumerMetrics(groupId: Option[String]): ConsumerMetrics[F]
+
+  private[otel4s] def observesConsumer(operation: KafkaOperation): Boolean
 
   private[otel4s] def observation: KafkaObservation[F]
 }
@@ -132,7 +128,8 @@ object KafkaMetrics {
   ) extends KafkaMetrics[F] {
     def producer[K, V](raw: KafkaProducer.WithSettings[F, K, V]): KafkaProducer.WithSettings[F, K, V] =
       new KafkaProducer.WithSettings[F, K, V] with KafkaProducerBinding {
-        private val client = new KafkaProducerClient[F, K, V](raw, records => Impl.this.produce(records)(raw.produce))
+        private val client =
+          new KafkaProducerClient[F, K, V](raw, records => producerMetrics.produce(records)(raw.produce))
         def produce(records: ProducerRecords[K, V]): F[F[ProducerResult[K, V]]] = client.produce(records)
         def produceTransactionally(records: ProducerRecords[K, V]): F[ProducerResult[K, V]] =
           client.produceTransactionally(records)
@@ -155,18 +152,18 @@ object KafkaMetrics {
       }
 
     def consumer[K, V](raw: KafkaConsumer[F, K, V]): KafkaConsumerTelemetry[F, K, V] = {
-      val group = raw.settings.properties.get("group.id")
+      val operations = consumerMetrics(raw.settings.properties.get("group.id"))
       KafkaConsumerTelemetry.create(
         raw,
         new KafkaConsumerOperations[F, K, V] {
-          def process[A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] = Impl.this.process(record, group)(fa)
+          def process[A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] = operations.process(record)(fa)
           def processBatch[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-            Impl.this.processBatch(records, group)(fa)
-          def receive[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = Impl.this.receive(records, group)(fa)
+            operations.processBatch(records)(fa)
+          def receive[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = operations.receive(records)(fa)
           def commit[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-            if (records.isEmpty) fa else run(KafkaOperation.Commit, KafkaRecordMetadata.consumer(records, group))(fa)
+            operations.commit(records)(fa)
           def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] =
-            Impl.this.commitOffsets(offsets, group)(fa)
+            operations.commitOffsets(offsets)(fa)
         }
       )
     }
@@ -191,6 +188,11 @@ object KafkaMetrics {
         serverAddress = config.serverAddress,
         serverPort = config.serverPort
       )
+    }
+
+    def observesConsumer(operation: KafkaOperation): Boolean = operation match {
+      case KafkaOperation.Receive => config.deliveryEnabled
+      case _                      => observation.enabled(operation)
     }
 
     val observation: KafkaObservation[F] = new KafkaObservation[F] {
@@ -241,32 +243,10 @@ object KafkaMetrics {
         .map(Option(_))
         .handleErrorWith(error => Concurrent[F].unit.flatMap(_ => reportError(error)).attempt.as(None))
 
-    private val runner = new KafkaOperationRunner[F](observation)
+    lazy val producerMetrics: ProducerMetrics[F] = ProducerMetrics.create(observation, recordSendAttempt)
+    def consumerMetrics(groupId: Option[String]): ConsumerMetrics[F] = ConsumerMetrics.create(observation, groupId)
 
-    private def run[A](operation: KafkaOperation, metadata: => KafkaOperationMetadata)(fa: F[A]): F[A] =
-      runner.run(operation, metadata, Concurrent[F].pure(Option.empty[OperationObserver[F, A]]))(fa)
-    def process[K, V, A](record: ConsumerRecord[K, V], groupId: Option[String])(fa: F[A]): F[A] =
-      processBatch(Chunk.singleton(record), groupId)(fa)
-    def processBatch[K, V, A](records: Chunk[ConsumerRecord[K, V]], groupId: Option[String])(fa: F[A]): F[A] =
-      if (records.isEmpty) fa else run(KafkaOperation.Process, KafkaRecordMetadata.consumer(records, groupId))(fa)
-    def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata], groupId: Option[String])(fa: F[A]): F[A] =
-      if (offsets.isEmpty) fa else run(KafkaOperation.Commit, KafkaRecordMetadata.offsets(offsets, groupId))(fa)
-    def receive[K, V, A](records: Chunk[ConsumerRecord[K, V]], groupId: Option[String])(fa: F[A]): F[A] =
-      runner.delivered(records, groupId) *> fa
-    def produce[K, V](
-        records: ProducerRecords[K, V]
-    )(send: ProducerRecords[K, V] => F[F[ProducerResult[K, V]]]): F[F[ProducerResult[K, V]]] =
-      runner.send(
-        records,
-        Concurrent[F].pure(
-          KafkaPreparedSend(
-            Concurrent[F].pure(records),
-            None,
-            cats.arrow.FunctionK.id[F]
-          )
-        )
-      )(send)
-    def recordSendAttempt(topic: String, partition: Option[Int], error: Option[Throwable]): F[Unit] =
+    private def recordSendAttempt(topic: String, partition: Option[Int], error: Option[Throwable]): F[Unit] =
       if (!config.attemptsEnabled) Concurrent[F].unit
       else
         project(KafkaOperationMetadata(Set(KafkaDestination(topic, partition.map(_.toString)))))

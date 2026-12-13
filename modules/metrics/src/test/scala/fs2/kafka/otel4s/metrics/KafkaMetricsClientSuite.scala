@@ -170,4 +170,102 @@ final class KafkaMetricsClientSuite extends CatsEffectSuite {
     }
   }
 
+  test("low-level consumer handles bind groups and separate delivery, processing and commits") {
+    OtelJavaTestkit.inMemory[IO]().use { kit =>
+      implicit val mp: MeterProvider[IO] = kit.meterProvider
+      for {
+        metrics <- KafkaMetrics.create[IO](KafkaMetrics.Config.default, IO.raiseError[Unit](_))
+        first = metrics.consumerMetrics(Some("first"))
+        second = metrics.consumerMetrics(Some("second"))
+        record = ConsumerRecord("orders", 0, 1L, new OpaqueKey("one"), "value")
+        _ <- first
+          .receive(fs2.Chunk.singleton(record))(IO.raiseError[Unit](new IllegalStateException("delivery")))
+          .attempt
+        _ <- second.process(record)(IO.unit)
+        _ <- second.commitOffsets(
+          Map(
+            new org.apache.kafka.common.TopicPartition("orders", 0) ->
+              new org.apache.kafka.clients.consumer.OffsetAndMetadata(2L)
+          )
+        )(IO.unit)
+        data <- kit.collectMetrics
+      } yield {
+        def attributes(group: String, operation: String): Attributes = Attributes(
+          Attribute("messaging.system.name", "kafka"),
+          Attribute("messaging.consumer.group.name", group),
+          Attribute("messaging.operation.name", operation)
+        )
+        MetricExpectations.checkAll(
+          data,
+          List(
+            MetricExpectation
+              .sum[Long]("messaging.client.consumed.messages")
+              .exactlyPoints(PointExpectation.numeric(1L).attributesExact(attributes("first", "poll"))),
+            MetricExpectation
+              .histogram("messaging.process.duration")
+              .exactlyPoints(PointExpectation.histogram.count(1).attributesExact(attributes("second", "process"))),
+            MetricExpectation
+              .histogram("messaging.client.operation.duration")
+              .exactlyPoints(
+                PointExpectation.histogram
+                  .count(1)
+                  .attributesExact(
+                    attributes("second", "commit") +
+                      Attribute("messaging.operation.type", "settle")
+                  )
+              )
+          )
+        ) match {
+          case Right(_)     => ()
+          case Left(errors) => fail(MetricExpectations.format(errors))
+        }
+      }
+    }
+  }
+
+  test("low-level producer records only explicit actual send attempts") {
+    OtelJavaTestkit.inMemory[IO]().use { kit =>
+      implicit val mp: MeterProvider[IO] = kit.meterProvider
+      for {
+        metrics <- KafkaMetrics.create[IO](KafkaMetrics.Config.default, IO.raiseError[Unit](_))
+        raw <- StubKafkaProducer.recorder[OpaqueKey, String]()
+        operations = metrics.producerMetrics
+        _ <- operations
+          .produce(ProducerRecords.one(ProducerRecord("orders", new OpaqueKey("one"), "value")))(raw.produce)
+          .flatten
+        _ <- operations.recordSendAttempt("orders", Some(0), None)
+        data <- kit.collectMetrics
+      } yield MetricExpectations.checkAll(
+        data,
+        List(
+          MetricExpectation
+            .histogram("messaging.client.operation.duration")
+            .exactlyPoints(
+              PointExpectation.histogram
+                .count(1)
+                .attributesExact(
+                  Attributes(
+                    Attribute("messaging.system.name", "kafka"),
+                    Attribute("messaging.operation.name", "send"),
+                    Attribute("messaging.operation.type", "send")
+                  )
+                )
+            ),
+          MetricExpectation
+            .sum[Long]("messaging.client.sent.messages")
+            .exactlyPoints(
+              PointExpectation
+                .numeric(1L)
+                .attributesExact(
+                  Attributes(Attribute("messaging.system.name", "kafka"), Attribute("messaging.operation.name", "send"))
+                )
+            )
+        )
+      ) match {
+        case Right(_)     => ()
+        case Left(errors) => fail(MetricExpectations.format(errors))
+      }
+    }
+  }
+
 }

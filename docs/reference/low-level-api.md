@@ -122,3 +122,29 @@ You handle transactions.
 - `Provider.constant` to store metadata without retaining a client.
 
 See [Configuration](../getting-started/configuration.md#resource-binding-and-tracer-reuse) for resource binding, tracer reuse, and metadata-provider lifetimes.
+
+## Metrics and combined telemetry
+
+The same two-level API is available for other signals:
+
+| Factory | Caller-owned producer operations | Caller-owned consumer operations | Client bindings |
+| --- | --- | --- | --- |
+| `KafkaTracer` | `producerSpans(metadata)` | `consumerSpans(metadata)` | `producer(raw)`, `consumer(raw)` |
+| `KafkaMetrics` | `producerMetrics` | `consumerMetrics(groupId)` | `producer(raw)`, `consumer(raw)` |
+| `KafkaTelemetry` | `producerTelemetry(metadata)` | `consumerTelemetry(metadata)` | `producer(raw)`, `consumer(raw)` |
+
+Metrics-only handles require no tracer, context manager, key renderer, or tracing
+metadata provider. Combined handles accept the existing `ProducerMetadata.Provider`
+and `ConsumerMetadata.Provider` for tracing. Client bindings derive this metadata
+from the raw client; metrics-only consumer binding reads the configured group without
+resolving tracing client IDs.
+
+Use the low-level handles for application-owned effects and the client bindings for
+managed stream/transaction orchestration. Combined operations share one lifecycle;
+calling separate trace and metric wrappers around the same effect does not establish
+that shared ownership. Each explicit receive invocation represents another delivery.
+Actual per-record send counts require the low-level producer's `recordSendAttempt`
+hook at the physical send/callback boundary, not a call for every input record.
+
+See [tracing and metrics together](../getting-started/telemetry.md) for compiled examples
+and [metric semantics](metrics.md) for the observation boundaries.

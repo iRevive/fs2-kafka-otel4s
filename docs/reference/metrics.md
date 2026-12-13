@@ -14,8 +14,9 @@ a separate adapter and are not exported by this module.
 Durations use the recommended explicit boundaries: 0.005, 0.01, 0.025, 0.05, 0.075,
 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, and 10 seconds. Trace and metric operation
 observers share an epoch anchor, monotonic elapsed time, and business outcome.
-Recording overhead is excluded from that elapsed time. Library-owned completion and
-exception events use the same frozen end timestamp. Metrics remain active when
+Recording overhead is excluded from that elapsed time. Events and exceptions retain
+the backend recording timestamp, independently of the frozen operation end. Recording
+an exception does not force its timestamp to match span end. Metrics remain active when
 spans are disabled or unsampled. Error measurements add `error.type`; cancellation
 uses `canceled`. Custom span finalization does not reclassify metric outcomes.
 
@@ -32,7 +33,7 @@ background fiber awaits it and no broker callback completion is inferred.
 This is a logical application send duration, not a direct measurement of Kafka's
 callback latency. Aggregate batch failure cannot identify partial per-record attempts.
 Consequently the wrappers do not automatically emit `messaging.client.sent.messages`.
-`KafkaMetrics.recordSendAttempt` is an explicit integration hook for a caller that
+`ProducerMetrics.recordSendAttempt` is an explicit integration hook for a caller that
 owns the actual per-record send/callback boundary. Serialization failures before
 send and merely created records must not call it.
 
