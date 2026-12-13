@@ -54,10 +54,19 @@ trait TracedKafkaConsumer[F[_], K, V] {
     *
     * Execution scope for one chunk, with all spans enabled and no ambient application span:
     * {{{
-    * time -->
-    * receive   [delivery]
-    * process             [handlers]
-    * commit                         [offsets]
+    * Input chunk: [m1, m2, m3]
+    *
+    *                          time -->
+    *                     +--------+--------------------------+--------+
+    * work                |deliver | handleChunk([m1,m2,m3])   |commit  |
+    *                     | chunk  |       called once        |offsets |
+    *                     +--------+--------------------------+--------+
+    *
+    * Span lifetime                                                         Controlled by
+    * --------------------------------------------------------------------  ----------------------------
+    * receive             [=======]                                         withReceiveSpanSetup
+    * process batch                [=========================]              withBatchProcessSpanSetup
+    * commit                                                  [=======]     withCommitSpanSetup
     * }}}
     *
     * With the default process relationship, receive ends before processing; receive and process spans are independent
@@ -107,10 +116,21 @@ trait TracedKafkaConsumer[F[_], K, V] {
     *
     * Execution scope for one chunk, with all spans enabled and no ambient application span:
     * {{{
-    * time -->
-    * receive   [delivery]
-    * process             [handlers]
-    * commit                         [offsets]
+    * Input chunk: [m1, m2, m3]
+    *
+    *                          time -->
+    *                     +--------+--------+--------+--------+--------+
+    * work                |deliver |handle  |handle  |handle  |commit  |
+    *                     | chunk  |  m1    |  m2    |  m3    |offsets |
+    *                     +--------+--------+--------+--------+--------+
+    *
+    * Span lifetime                                                         Controlled by
+    * --------------------------------------------------------------------  ----------------------------
+    * receive             [=======]                                         withReceiveSpanSetup
+    * process (m1)                 [=======]                                withProcessSpanSetup
+    * process (m2)                          [=======]                       withProcessSpanSetup
+    * process (m3)                                   [=======]              withProcessSpanSetup
+    * commit                                                  [=======]     withCommitSpanSetup
     * }}}
     *
     * With the default process relationship, receive ends before processing; receive and process spans are independent
