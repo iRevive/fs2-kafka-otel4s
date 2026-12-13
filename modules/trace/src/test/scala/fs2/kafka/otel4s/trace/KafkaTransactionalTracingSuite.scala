@@ -120,7 +120,7 @@ final class KafkaTransactionalTracingSuite extends KafkaTracingTestSupport {
       }
   }
 
-  test("produceAndCommitTransactionally emits a send span and forwards offsets") {
+  test("produceAndCommitTransactionally preserves record order and forwards the highest offset") {
     KafkaTracerTestkit
       .create()
       .use { testkit =>
@@ -136,7 +136,15 @@ final class KafkaTransactionalTracingSuite extends KafkaTracingTestSupport {
           )
           offset = CommittableOffset[IO](topicPartition, offsetMetadata, committer)
           records = Chunk(
-            CommittableProducerRecords.one(ProducerRecord("topic", "key", "value"), offset)
+            CommittableProducerRecords.one(ProducerRecord("topic", "first", "value"), offset),
+            CommittableProducerRecords.one(
+              ProducerRecord("topic", "second", "value"),
+              CommittableOffset[IO](topicPartition, new OffsetAndMetadata(45L), committer)
+            ),
+            CommittableProducerRecords.one(
+              ProducerRecord("topic", "third", "value"),
+              CommittableOffset[IO](topicPartition, new OffsetAndMetadata(40L), committer)
+            )
           )
           _ <- tracedProducer.produceAndCommitTransactionally(records)
           produced <- producer.getCaptured
@@ -145,19 +153,23 @@ final class KafkaTransactionalTracingSuite extends KafkaTracingTestSupport {
           offsetsSentValue <- producer.getSentOffsets
           spans <- testkit.finishedSpans
           _ <- IO {
-            assertEquals(produced.size, 1)
+            assertEquals(produced.map(_.key).toList, List("first", "second", "third"))
             assert(produced.head.get.headers.toChain.nonEmpty)
             assertEquals(completionCount, 1)
             assertEquals(txCount, 1)
             assertEquals(offsetsSentValue.size, 1)
-            assertEquals(offsetsSentValue.head._1, Map(topicPartition -> offsetMetadata))
+            assertEquals(offsetsSentValue.head._1, Map(topicPartition -> new OffsetAndMetadata(45L)))
             assertEquals(offsetsSentValue.head._2, groupMetadata)
             assertExpected(
               spans,
               TraceForestExpectation.unordered(
+                root(SpanExpectation.producer("create topic").scopeName("fs2.kafka")),
+                root(SpanExpectation.producer("create topic").scopeName("fs2.kafka")),
+                root(SpanExpectation.producer("create topic").scopeName("fs2.kafka")),
                 root(
                   SpanExpectation
-                    .producer("send topic")
+                    .client("send topic")
+                    .linkCount(3)
                     .scopeName("fs2.kafka")
                     .attributesSubset(
                       MessagingExperimentalAttributes.MessagingSystemName(

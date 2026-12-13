@@ -22,7 +22,7 @@ import fs2.Chunk
 import fs2.kafka._
 import fs2.kafka.otel4s.KafkaConsumerTelemetry
 import fs2.kafka.otel4s.internal._
-import fs2.kafka.otel4s.metrics.internal.{MessagingMetrics, MessagingOperation, MetricDimensions}
+import fs2.kafka.otel4s.metrics.internal.{MessagingMetrics, MetricDimensions}
 import org.apache.kafka.common.TopicPartition
 import org.apache.kafka.clients.consumer.OffsetAndMetadata
 import org.typelevel.otel4s.metrics.MeterProvider
@@ -113,7 +113,7 @@ object KafkaMetrics {
       .withVersion(BuildInfo.version)
       .get
       .flatMap(meter => MessagingMetrics.create(meter, reportError))
-      .map(new Impl[F](_, config, reportError))
+      .map(new Impl[F](_, config))
 
   def resource[F[_]: Concurrent: Clock: MeterProvider](
       config: Config,
@@ -123,8 +123,7 @@ object KafkaMetrics {
 
   private final class Impl[F[_]: Concurrent: Clock](
       metrics: MessagingMetrics[F],
-      config: Config,
-      reportError: Throwable => F[Unit]
+      config: Config
   ) extends KafkaMetrics[F] {
     def producer[K, V](raw: KafkaProducer.WithSettings[F, K, V]): KafkaProducer.WithSettings[F, K, V] =
       new KafkaProducer.WithSettings[F, K, V] with KafkaProducerBinding {
@@ -209,39 +208,17 @@ object KafkaMetrics {
       ): OperationObserver[F, A] =
         if (!enabled(operation)) KafkaObservation.noop[F].observer[A](operation, metadata, resultMetadata)
         else
-          new OperationObserver[F, A] {
-            def start(time: OperationStart): Resource[F, ObservedOperation[F, A]] =
-              Resource.pure(
-                ObservedOperation(
-                  cats.arrow.FunctionK.id[F],
-                  completion =>
-                    project(completion.result.fold(metadata)(resultMetadata)).flatMap(_.traverse_ { dimensions =>
-                      metrics.completed(
-                        operation match {
-                          case KafkaOperation.Process => MessagingOperation.Process
-                          case KafkaOperation.Send    => MessagingOperation.Send
-                          case _                      => MessagingOperation.Commit
-                        },
-                        dimensions,
-                        completion
-                      )
-                    })
-                )
-              )
-          }
+          metrics.observer[A](
+            operation,
+            completion => dimensions(completion.result.fold(metadata)(resultMetadata))
+          )
       def delivered(counts: => Map[KafkaDestination, Long], group: Option[String]): F[Unit] =
         if (!config.deliveryEnabled) Concurrent[F].unit
         else
           counts.toList.traverse_ { case (destination, count) =>
-            project(KafkaOperationMetadata(Set(destination), group)).flatMap(_.traverse_(metrics.delivered(_, count)))
+            metrics.delivered(dimensions(KafkaOperationMetadata(Set(destination), group)), count)
           }
     }
-
-    private def project(metadata: => KafkaOperationMetadata): F[Option[MetricDimensions]] =
-      Concurrent[F].unit
-        .flatMap(_ => Either.catchNonFatal(dimensions(metadata)).liftTo[F])
-        .map(Option(_))
-        .handleErrorWith(error => Concurrent[F].unit.flatMap(_ => reportError(error)).attempt.as(None))
 
     lazy val producerMetrics: ProducerMetrics[F] = ProducerMetrics.create(observation, recordSendAttempt)
     def consumerMetrics(groupId: Option[String]): ConsumerMetrics[F] = ConsumerMetrics.create(observation, groupId)
@@ -249,7 +226,6 @@ object KafkaMetrics {
     private def recordSendAttempt(topic: String, partition: Option[Int], error: Option[Throwable]): F[Unit] =
       if (!config.attemptsEnabled) Concurrent[F].unit
       else
-        project(KafkaOperationMetadata(Set(KafkaDestination(topic, partition.map(_.toString)))))
-          .flatMap(_.traverse_(metrics.sent(_, error)))
+        metrics.sent(dimensions(KafkaOperationMetadata(Set(KafkaDestination(topic, partition.map(_.toString))))), error)
   }
 }

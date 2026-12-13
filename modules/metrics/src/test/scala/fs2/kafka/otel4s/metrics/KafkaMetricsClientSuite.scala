@@ -154,6 +154,45 @@ final class KafkaMetricsClientSuite extends CatsEffectSuite {
       }
     }
   }
+  test("destination mapping failures are reported once without replacing operation outcomes") {
+    OtelJavaTestkit.inMemory[IO]().use { kit =>
+      implicit val mp: MeterProvider[IO] = kit.meterProvider
+      val mappingError = new IllegalArgumentException("destination mapping")
+      val businessError = new IllegalStateException("handler")
+      for {
+        reports <- Ref.of[IO, List[Throwable]](Nil)
+        metrics <- KafkaMetrics.create[IO](
+          KafkaMetrics.Config.default.withDestinationMapping(_ => throw mappingError),
+          error => reports.update(error :: _) *> IO.raiseError[Unit](new IllegalStateException("diagnostic sink"))
+        )
+        raw <- StubKafkaProducer.recorder[OpaqueKey, String]()
+        record = ConsumerRecord("orders", 0, 1L, new OpaqueKey("one"), "value")
+        consumer = metrics.consumerMetrics(None)
+        produced <- metrics
+          .producer(raw)
+          .produce(ProducerRecords.one(ProducerRecord("orders", new OpaqueKey("one"), "value")))
+          .flatten
+        completed <- raw.getCompletions
+        delivered <- consumer.receive(fs2.Chunk.singleton(record))(IO.pure(42))
+        processed <- consumer.process(record)(IO.raiseError[Unit](businessError)).attempt
+        _ <- consumer.commit(fs2.Chunk.singleton(record))(IO.unit)
+        _ <- metrics.producerMetrics.recordSendAttempt("orders", None, None)
+        reported <- reports.get
+        data <- kit.collectMetrics
+      } yield {
+        assertEquals(produced.size, 0) // The recorder returns an empty result after recording the submission.
+        assertEquals(completed, 1)
+        assertEquals(delivered, 42)
+        assertEquals(processed, Left(businessError))
+        assertEquals(reported, List.fill(5)(mappingError))
+        MetricExpectations.checkAll(data, Nil) match {
+          case Right(_)     => ()
+          case Left(errors) => fail(MetricExpectations.format(errors))
+        }
+      }
+    }
+  }
+
   test("binding a known instrumented producer twice is rejected before sending") {
     OtelJavaTestkit.inMemory[IO]().use { kit =>
       implicit val mp: MeterProvider[IO] = kit.meterProvider

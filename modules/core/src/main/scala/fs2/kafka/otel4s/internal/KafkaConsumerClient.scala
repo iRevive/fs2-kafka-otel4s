@@ -47,7 +47,7 @@ private[otel4s] final class KafkaConsumerClient[F[_]: Concurrent, K, V](
     def handleChunk(chunk: Chunk[CommittableConsumerRecord[F, K, V]]): F[Unit] = {
       val (offsets, records) = offsetsAndRecords(chunk)
 
-      operations.receive(chunk.map(_.record))(Concurrent[F].unit) >> operations.processBatch(records)(
+      operations.receive(records)(Concurrent[F].unit) >> operations.processBatch(records)(
         chunkProcessor(records)
       ) >>
         operations.commit(records)(offsets.commit)
@@ -60,7 +60,7 @@ private[otel4s] final class KafkaConsumerClient[F[_]: Concurrent, K, V](
     def handleChunk(chunk: Chunk[CommittableConsumerRecord[F, K, V]]): F[Unit] = {
       val (offsets, records) = offsetsAndRecords(chunk)
 
-      operations.receive(chunk.map(_.record))(Concurrent[F].unit) >>
+      operations.receive(records)(Concurrent[F].unit) >>
         records.traverseVoid(record => operations.process(record)(recordProcessor(record))) >>
         operations.commit(records)(offsets.commit)
     }

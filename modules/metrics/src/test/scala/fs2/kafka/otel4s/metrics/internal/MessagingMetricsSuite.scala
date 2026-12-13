@@ -68,9 +68,9 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
 
   for {
     (operation, operationName, operationTypeName, metricName) <- List(
-      (MessagingOperation.Process, "process", None, "messaging.process.duration"),
-      (MessagingOperation.Send, "send", Some("send"), "messaging.client.operation.duration"),
-      (MessagingOperation.Commit, "commit", Some("settle"), "messaging.client.operation.duration")
+      (KafkaOperation.Process, "process", None, "messaging.process.duration"),
+      (KafkaOperation.Send, "send", Some("send"), "messaging.client.operation.duration"),
+      (KafkaOperation.Commit, "commit", Some("settle"), "messaging.client.operation.duration")
     )
     outcome <- List("success", "failure", "cancellation")
   } {
@@ -88,7 +88,10 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
             case _              => IO.pure(42)
           })
           fiber <- OperationLifecycle
-            .run(OperationObserver.resource(metrics.observer[Int](operation, dimensions))(implicitly, clock(state)))(
+            .run(
+              OperationObserver
+                .resource(metrics.observer[Int](operation, _ => dimensions))(implicitly, clock(state))
+            )(
               work
             )
             .attempt
@@ -218,7 +221,10 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
         calls <- Ref.of[IO, Int](0)
         await <- OperationLifecycle.deferred(
           OperationObserver
-            .resource(metrics.observer[Int](MessagingOperation.Send, dimensions))(implicitly, clock(state))
+            .resource(metrics.observer[Int](KafkaOperation.Send, _ => dimensions))(
+              implicitly,
+              clock(state)
+            )
         )(IO.pure(calls.updateAndGet(_ + 1)))
         before <- testkit.collectMetrics
         _ <- IO(
@@ -280,7 +286,7 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
               )
           )
           _ <- enabled.set(true)
-          observer = metrics.observer[Int](MessagingOperation.Process, dimensions)
+          observer = metrics.observer[Int](KafkaOperation.Process, _ => dimensions)
           first <- OperationLifecycle.run(OperationObserver.resource(observer)(implicitly, clock(state)))(
             state.set((1.second, 12.seconds)).as(42)
           )
@@ -332,7 +338,10 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
         }
         await <- OperationLifecycle.deferred(
           OperationObserver
-            .resource(metrics.observer[Int](MessagingOperation.Send, dimensions))(implicitly, clock(state))
+            .resource(metrics.observer[Int](KafkaOperation.Send, _ => dimensions))(
+              implicitly,
+              clock(state)
+            )
         )(IO.pure(work))
         slow <- await.start
         _ <- started.get
@@ -411,7 +420,7 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
             tracer <- testkit.tracerProvider.get("fs2.kafka")
             metrics <- MessagingMetrics.create(meter, error => IO.raiseError[Unit](error))
             observer = traceObserver(testkit, tracer).followedBy(
-              metrics.observer[Int](MessagingOperation.Process, dimensions)
+              metrics.observer[Int](KafkaOperation.Process, _ => dimensions)
             )
             started <- Deferred[IO, Unit]
             work = state.set((1.second, 12.seconds)) *> started.complete(()) *> (outcome match {
@@ -498,7 +507,7 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
             Resource.pure(ObservedOperation(cats.arrow.FunctionK.id[IO], _ => observe("observer")))
         }
         observers = traceObserver(testkit, tracer)
-          .followedBy(metrics.observer[Int](MessagingOperation.Process, dimensions))
+          .followedBy(metrics.observer[Int](KafkaOperation.Process, _ => dimensions))
           .followedBy(contextObserver)
         await <- testkit.contextManager.scope(submission)(
           OperationLifecycle
@@ -559,7 +568,7 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
         metrics <- MessagingMetrics.create(meter.liftTo[IO](implicitly, implicitly, lift), e => reports.update(e :: _))
         _ <- IO(enabled.set(true))
         result <- OperationLifecycle.run(
-          OperationObserver.resource(metrics.observer[Int](MessagingOperation.Process, dimensions))
+          OperationObserver.resource(metrics.observer[Int](KafkaOperation.Process, _ => dimensions))
         )(IO.pure(42))
         reported <- reports.get
         data <- testkit.collectMetrics

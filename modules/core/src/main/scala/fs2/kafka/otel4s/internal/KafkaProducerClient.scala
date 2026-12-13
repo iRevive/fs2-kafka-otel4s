@@ -22,8 +22,6 @@ import cats.effect.kernel.instances.spawn
 import cats.syntax.all._
 import fs2.Chunk
 import fs2.kafka._
-import org.apache.kafka.common.TopicPartition
-import org.apache.kafka.clients.consumer.OffsetAndMetadata
 
 /** Owns transactions around the configured logical send boundary. Transaction completion is separate from send
   * completion.
@@ -41,39 +39,17 @@ private[otel4s] final class KafkaProducerClient[F[_]: Concurrent, K, V](
     if (records.isEmpty) {
       underlying.produceAndCommitTransactionally(records)
     } else {
-      val grouped =
-        records.foldLeft(
-          Map.empty[
-            KafkaCommitter[F],
-            (Map[TopicPartition, OffsetAndMetadata], Chunk[ProducerRecord[K, V]])
-          ]
-        ) { case (acc, recordBatch) =>
-          val offset = recordBatch.offset
-          val committer = offset.committer
-          val nextOffsets = acc
-            .get(committer)
-            .map(_._1)
-            .getOrElse(Map.empty)
-            .updatedWith(offset.topicPartition) {
-              case existing @ Some(current) if current.offset >= offset.offsetAndMetadata.offset =>
-                existing
-              case Some(_) | None =>
-                Some(offset.offsetAndMetadata)
-            }
-          val nextRecords =
-            acc.get(committer).map(_._2).getOrElse(Chunk.empty) ++ recordBatch.records
-
-          acc.updated(committer, nextOffsets -> nextRecords)
-        }
-
+      val batch =
+        CommittableOffsetBatch.fromFoldableMap[F, Chunk, CommittableProducerRecords[F, K, V]](records)(_.offset)
       underlying.transaction.surround {
         Chunk
-          .from(grouped.toList)
+          .from(batch.offsets.toList)
           .parFlatTraverse { case (committer, offsets) =>
             for {
               metadata <- committer.metadata
-              result <- produce(offsets._2).flatten
-              _ <- underlying.sendOffsetsToTransaction(offsets._1, metadata)
+              producerRecords = records.filter(_.offset.committer == committer).flatMap(_.records)
+              result <- produce(producerRecords).flatten
+              _ <- underlying.sendOffsetsToTransaction(offsets, metadata)
             } yield result
           }
       }

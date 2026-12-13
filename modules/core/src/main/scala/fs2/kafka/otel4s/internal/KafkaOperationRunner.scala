@@ -39,8 +39,12 @@ private[otel4s] final class KafkaOperationRunner[F[_]: Concurrent: Clock](observ
     trace.flatMap { tracing =>
       if (tracing.isEmpty && !observation.enabled(operation)) fa
       else {
-        val metrics = observation.observer[A](operation, metadata, _ => metadata)
-        val observer = tracing.fold(metrics)(_.followedBy(metrics))
+        lazy val metrics = observation.observer[A](operation, metadata, _ => metadata)
+        val observer = tracing match {
+          case Some(value) if !observation.enabled(operation) => value
+          case Some(value)                                    => value.followedBy(metrics)
+          case None                                           => metrics
+        }
         OperationLifecycle.run(OperationObserver.resource(observer))(fa)
       }
     }
@@ -57,7 +61,7 @@ private[otel4s] final class KafkaOperationRunner[F[_]: Concurrent: Clock](observ
         if (prepared.observer.isEmpty && !observation.enabled(KafkaOperation.Send))
           prepared.scope(prepared.records.flatMap(submit).map(await => prepared.scope(await)))
         else {
-          val metrics = observation.observer[ProducerResult[K, V]](
+          lazy val metrics = observation.observer[ProducerResult[K, V]](
             KafkaOperation.Send,
             KafkaRecordMetadata.producer(records),
             result => KafkaRecordMetadata.producerResult(records, result)
@@ -66,7 +70,8 @@ private[otel4s] final class KafkaOperationRunner[F[_]: Concurrent: Clock](observ
             def start(time: OperationStart): Resource[F, ObservedOperation[F, ProducerResult[K, V]]] =
               Resource.pure(ObservedOperation(prepared.scope, _ => Concurrent[F].unit))
           })
-          OperationLifecycle.deferred(OperationObserver.resource(scoped.followedBy(metrics)))(
+          val observer = if (observation.enabled(KafkaOperation.Send)) scoped.followedBy(metrics) else scoped
+          OperationLifecycle.deferred(OperationObserver.resource(observer))(
             prepared.records.flatMap(submit)
           )
         }

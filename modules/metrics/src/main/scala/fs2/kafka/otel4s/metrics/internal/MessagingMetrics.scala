@@ -24,6 +24,7 @@ import fs2.kafka.otel4s.internal.{
   ObservedOperation,
   OperationObserver,
   OperationStart,
+  KafkaOperation,
   OperationOutcome,
   OperationCompletion
 }
@@ -43,13 +44,6 @@ private[otel4s] final case class MetricDimensions(
     serverPort: Option[Int] = None
 )
 
-private[otel4s] sealed abstract class MessagingOperation(val name: String, val operationType: String)
-private[otel4s] object MessagingOperation {
-  case object Send extends MessagingOperation("send", "send")
-  case object Process extends MessagingOperation("process", "process")
-  case object Commit extends MessagingOperation("commit", "settle")
-}
-
 /** Semconv v1.45.0 instruments. These internal observers are independent of tracing and Kafka client wrappers. Logical
   * send observations produce a batch duration only. Per-record attempted sends and delivery counts are separate
   * explicit events: neither processing nor committing invents a delivery or send count.
@@ -63,34 +57,52 @@ private[otel4s] final class MessagingMetrics[F[_]: MonadCancelThrow] private (
 ) {
   import MessagingMetrics._
 
-  def observer[A](operation: MessagingOperation, dimensions: MetricDimensions): OperationObserver[F, A] = {
+  // Select dimensions at completion so acknowledged metadata is available. Projection and recording share the same
+  // error boundary; a failed projection skips the measurement without changing the business outcome.
+  def observer[A](
+      operation: KafkaOperation,
+      dimensions: OperationCompletion[A] => MetricDimensions
+  ): OperationObserver[F, A] =
     new OperationObserver[F, A] {
       def start(time: OperationStart): Resource[F, ObservedOperation[F, A]] =
-        Resource.pure(ObservedOperation(FunctionK.id[F], completion => completed(operation, dimensions, completion)))
+        Resource.pure(
+          ObservedOperation(
+            FunctionK.id[F],
+            completion =>
+              operation match {
+                case KafkaOperation.Process =>
+                  record(processDuration, "process", None, dimensions, completion)
+                case KafkaOperation.Send =>
+                  record(operationDuration, "send", Some("send"), dimensions, completion)
+                case KafkaOperation.Commit =>
+                  record(operationDuration, "commit", Some("settle"), dimensions, completion)
+                case KafkaOperation.Receive => Applicative[F].unit // Delivery is a count, not a poll duration.
+              }
+          )
+        )
     }
-  }
 
-  def completed[A](
-      operation: MessagingOperation,
-      dimensions: MetricDimensions,
+  private def record[A](
+      histogram: Histogram[F, Double],
+      operation: String,
+      operationType: Option[String],
+      dimensions: OperationCompletion[A] => MetricDimensions,
       completion: OperationCompletion[A]
   ): F[Unit] = safely {
-    val base = attributes(operation.name, dimensions) ++
-      (if (operation == MessagingOperation.Process) Attributes.empty
-       else Attributes(Attribute("messaging.operation.type", operation.operationType)))
-    val histogram = if (operation == MessagingOperation.Process) processDuration else operationDuration
+    val base = attributes(operation, dimensions(completion)) ++
+      operationType.fold(Attributes.empty)(value => Attributes(Attribute("messaging.operation.type", value)))
     histogram.record(completion.time.elapsed.toNanos.toDouble / 1e9, base ++ outcomeAttributes(completion.outcome))
   }
 
   /** Call once per delivery at the chosen application boundary, before processing. Empty deliveries emit nothing. */
-  def delivered(dimensions: MetricDimensions, count: Long): F[Unit] =
+  def delivered(dimensions: => MetricDimensions, count: Long): F[Unit] =
     if (count > 0) safely(consumedMessages.add(count, attributes("poll", dimensions)))
     else Applicative[F].unit
 
   /** Call once per observed record attempt after its actual callback/synchronous outcome is known. A logical batch
     * failure or canceled await does not provide this information. Created-but-unsubmitted records never call here.
     */
-  def sent(dimensions: MetricDimensions, error: Option[Throwable]): F[Unit] =
+  def sent(dimensions: => MetricDimensions, error: Option[Throwable]): F[Unit] =
     safely(sentMessages.inc(attributes("send", dimensions) ++ error.fold(Attributes.empty)(errorAttributes)))
 
   // Do not retry: a failed measurement effect may have recorded before failing. Diagnostics cannot replace business
