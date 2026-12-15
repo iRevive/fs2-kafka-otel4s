@@ -138,10 +138,7 @@ private[trace] object ProducerSpans {
                           case false =>
                             result
                               .traverse_(r => handle.span.addAttributes(Semconv.sendResultAttributes(r)))
-                              .guaranteeCase {
-                                case Outcome.Errored(e) => handle.complete(Resource.ExitCase.Errored(e))
-                                case _                  => handle.complete(exitCase)
-                              }
+                              .guarantee(handle.complete(exitCase))
                         }
                       }
 
@@ -171,7 +168,7 @@ private[trace] object ProducerSpans {
                           restore(awaitResult.guaranteeCase(finishAcknowledgment))
                         }
                       }
-                      // Also close the span if context capture or handoff fails.
+                      // Cover failures before submission cleanup is installed.
                       .guaranteeCase(finishUnsuccessful)
                   }
                 }
