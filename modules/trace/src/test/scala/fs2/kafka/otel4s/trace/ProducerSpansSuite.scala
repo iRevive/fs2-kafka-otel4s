@@ -16,7 +16,7 @@
 
 package fs2.kafka.otel4s.trace
 
-import cats.effect.{Deferred, IO, Ref}
+import cats.effect.{Deferred, IO, Outcome, Ref}
 import fs2.Chunk
 import fs2.kafka._
 import org.apache.kafka.clients.producer.RecordMetadata
@@ -34,7 +34,10 @@ import org.typelevel.otel4s.semconv.experimental.attributes.{
   KafkaExperimentalAttributes,
   MessagingExperimentalAttributes
 }
-import org.typelevel.otel4s.trace.TracerProvider
+import org.typelevel.otel4s.{Attribute, Attributes}
+import org.typelevel.otel4s.trace.{SpanFinalizer, TracerProvider}
+
+import java.util.concurrent.atomic.AtomicInteger
 
 final class ProducerSpansSuite extends KafkaTracingTestSupport {
 
@@ -278,6 +281,124 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
           .flatten
         finished <- testkit.finishedSpans
       } yield assertExpected(finished, TraceForestExpectation.unordered(root(SpanExpectation.internal("app"))))
+    }
+  }
+
+  test("repeated acknowledgment executes each time but enriches and finalizes only once") {
+    KafkaTracerTestkit.create().use { testkit =>
+      implicit val tp: TracerProvider[IO] = testkit.tracerProvider
+      implicit val contextManager: ContextManager[IO] = testkit.contextManager
+      val finalizations = new AtomicInteger(0)
+      val strategy = SpanFinalizer.Strategy.onSuccess {
+        finalizations.incrementAndGet()
+        SpanFinalizer.addAttribute(Attribute("test.finalized", true))
+      }
+      val config = KafkaTracer.Config.default.withSendSpanSetup { _ =>
+        Some(KafkaTracer.Config.SpanSetup.Send("send orders", Attributes.empty, strategy))
+      }
+      for {
+        tracer <- KafkaTracer.create[IO](config)
+        calls <- Ref.of[IO, Int](0)
+        await <- tracer.producerSpans(provider).produce(records) { _ =>
+          testkit.appTracer
+            .withCurrentSpanOrNoop(_.addAttribute(Attribute("test.submitted", true)))
+            .as(
+              calls.updateAndGet(_ + 1).flatMap { offset =>
+                testkit.appTracer.withCurrentSpanOrNoop(_.addAttribute(Attribute("test.acknowledged", true))) *>
+                  IO.pure(
+                    Chunk.singleton(
+                      records.head.get ->
+                        new RecordMetadata(new TopicPartition("orders", 0), offset.toLong, 0, -1L, 0, 0)
+                    )
+                  )
+              }
+            )
+        }
+        first <- await
+        second <- await
+        count <- calls.get
+        finished <- testkit.finishedSpans
+      } yield {
+        assertEquals(first.head.get._2.offset(), 1L)
+        assertEquals(second.head.get._2.offset(), 2L)
+        assertEquals(count, 2)
+        assertEquals(finalizations.get(), 1)
+        assertExpected(
+          finished,
+          TraceForestExpectation.unordered(
+            root(
+              sendSpan
+                .status(StatusExpectation.unset)
+                .attributesSubset(
+                  KafkaExperimentalAttributes.KafkaOffset(1L),
+                  Attribute("test.submitted", true),
+                  Attribute("test.acknowledged", true),
+                  Attribute("test.finalized", true)
+                )
+            )
+          )
+        )
+      }
+    }
+  }
+
+  for (cancelFirst <- List(false, true)) {
+    test(
+      s"a later successful acknowledgment cannot overwrite the first ${if (cancelFirst) "cancellation" else "failure"}"
+    ) {
+      KafkaTracerTestkit.create().use { testkit =>
+        implicit val tp: TracerProvider[IO] = testkit.tracerProvider
+        implicit val contextManager: ContextManager[IO] = testkit.contextManager
+        val failure = new RuntimeException("first acknowledgment failed")
+        val result: ProducerResult[String, String] =
+          Chunk.singleton(records.head.get -> new RecordMetadata(new TopicPartition("orders", 0), 42L, 0, -1L, 0, 0))
+        for {
+          tracer <- KafkaTracer.create[IO](KafkaTracer.Config.default)
+          calls <- Ref.of[IO, Int](0)
+          firstStarted <- Deferred[IO, Unit]
+          secondStarted <- Deferred[IO, Unit]
+          finishFirst <- Deferred[IO, Unit]
+          finishSecond <- Deferred[IO, Unit]
+          await <- tracer.producerSpans(provider).produce(records) { _ =>
+            IO.pure(calls.updateAndGet(_ + 1).flatMap {
+              case 1 =>
+                firstStarted.complete(()) *> finishFirst.get *> IO.raiseError[ProducerResult[String, String]](failure)
+              case _ => secondStarted.complete(()) *> finishSecond.get.as(result)
+            })
+          }
+          first <- await.start
+          _ <- firstStarted.get
+          second <- await.start
+          _ <- secondStarted.get
+          _ <- if (cancelFirst) first.cancel else finishFirst.complete(()).void
+          outcome <- first.join
+          _ <- finishSecond.complete(())
+          secondResult <- second.joinWithNever
+          finished <- testkit.finishedSpans
+        } yield {
+          if (cancelFirst) assert(outcome.isCanceled)
+          else assertEquals(outcome, Outcome.Errored[IO, Throwable, ProducerResult[String, String]](failure))
+          assertEquals(secondResult, result)
+          assertExpected(
+            finished,
+            TraceForestExpectation.unordered(
+              root(
+                sendSpan
+                  .status(StatusExpectation.error.description(if (cancelFirst) "canceled" else failure.getMessage))
+                  .eventCount(if (cancelFirst) 0 else 1)
+                  .attributesSubset(
+                    ErrorAttributes.ErrorType(if (cancelFirst) "canceled" else "java.lang.RuntimeException")
+                  )
+                  .attributes(AttributesExpectation.where("a losing success must not add broker result metadata") {
+                    attributes =>
+                      attributes.get(KafkaExperimentalAttributes.KafkaOffset).isEmpty &&
+                      attributes.get(MessagingExperimentalAttributes.MessagingDestinationPartitionId).isEmpty
+                  })
+              )
+            )
+          )
+        }
+      }
     }
   }
 

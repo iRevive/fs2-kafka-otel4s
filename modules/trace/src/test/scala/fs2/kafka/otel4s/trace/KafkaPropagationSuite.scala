@@ -20,7 +20,14 @@ import cats.effect.IO
 import fs2.kafka._
 import fs2.kafka.otel4s.trace.instances._
 import org.typelevel.otel4s.context.propagation.{TextMapGetter, TextMapUpdater}
-import org.typelevel.otel4s.oteljava.testkit.trace.{SpanExpectation, TraceForestExpectation}
+import org.typelevel.otel4s.oteljava.testkit.trace.{
+  LinkExpectation,
+  LinkSetExpectation,
+  SpanContextExpectation,
+  SpanExpectation,
+  TraceExpectation,
+  TraceForestExpectation
+}
 
 final class KafkaPropagationSuite extends KafkaTracingTestSupport {
 
@@ -114,6 +121,43 @@ final class KafkaPropagationSuite extends KafkaTracingTestSupport {
     )
     assertEquals(headers.toChain.iterator.count(_.key == "traceparent"), 1)
     assertEquals(headers.toChain.iterator.count(_.key == "other"), 1)
+  }
+
+  test("producer preserves and links an unsampled record context without replacing the ambient parent") {
+    val traceId = "12345678901234567890123456789012"
+    val spanId = "1234567890123456"
+    val headers = Headers(Header("traceparent", s"00-$traceId-$spanId-00"))
+    KafkaTracerTestkit.create().use { testkit =>
+      for {
+        producer <- testkit.tracedProducer(StubKafkaProducer.metadataOnly[String, String]())
+        _ <- testkit.appTracer.span("ambient").surround {
+          producer
+            .produce(ProducerRecords.one(ProducerRecord("topic", "key", "value").withHeaders(headers)))
+            .flatten *>
+            testkit.appTracer.span("after-extraction").surround(IO.unit)
+        }
+        finished <- testkit.finishedSpans
+      } yield assertExpected(
+        finished,
+        TraceForestExpectation.unordered(
+          root(
+            SpanExpectation.internal("ambient"),
+            TraceExpectation.leaf(
+              SpanExpectation
+                .client("send topic")
+                .links(
+                  LinkSetExpectation.exactly(
+                    LinkExpectation.any.spanContext(
+                      SpanContextExpectation.any.traceIdHex(traceId).spanIdHex(spanId).remote(true).sampled(false)
+                    )
+                  )
+                )
+            ),
+            TraceExpectation.leaf(SpanExpectation.internal("after-extraction"))
+          )
+        )
+      )
+    }
   }
 
   test("produce preserves existing record trace context and links the send span to it") {

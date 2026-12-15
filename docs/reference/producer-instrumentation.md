@@ -231,6 +231,11 @@ producer.produce(records).flatten
 Running only the outer effect leaves the send span open. Create spans end after submission,
 before Kafka acknowledgment.
 
+Repeated or concurrent evaluation of the same acknowledgment runs the underlying effect each time.
+The first terminal outcome owns the send span's result attributes and finalization. Later evaluations
+keep their own result, error, or cancellation without changing the completed send span. This does not
+cache acknowledgment results or start background work.
+
 With the default send-span finalization strategy:
 
 - an outer submission failure ends the send span with error status;

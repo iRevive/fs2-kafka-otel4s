@@ -16,7 +16,7 @@
 
 package fs2.kafka.otel4s.trace
 
-import cats.effect.{MonadCancelThrow, Outcome, Resource}
+import cats.effect.{Concurrent, Outcome, Ref, Resource}
 import cats.effect.syntax.all._
 import cats.syntax.all._
 import fs2.kafka._
@@ -49,6 +49,10 @@ sealed trait ProducerSpans[F[_]] {
     * if enabled, baggage, and custom values. This also works when send spans are disabled or acknowledgment runs in
     * another fiber. The caller's context is restored after success, failure, or cancellation. Empty inputs and noop
     * handles skip context capture.
+    *
+    * Repeated or concurrent evaluation of the same acknowledgment runs the underlying effect each time. The first
+    * terminal outcome owns send-span result attributes and finalization; later evaluations retain their own result,
+    * error, or cancellation without updating the completed send span.
     */
   def produce[K: KafkaMessageKey, V](records: ProducerRecords[K, V])(
       send: ProducerRecords[K, V] => F[F[ProducerResult[K, V]]]
@@ -58,7 +62,7 @@ sealed trait ProducerSpans[F[_]] {
 
 private[trace] object ProducerSpans {
 
-  def apply[F[_]: MonadCancelThrow: Tracer: ContextManager](
+  def apply[F[_]: Concurrent: Tracer: ContextManager](
       metadata: ProducerMetadata.Provider[F],
       config: KafkaTracer.Config
   ): Impl[F] = new Impl(metadata, config)
@@ -71,18 +75,18 @@ private[trace] object ProducerSpans {
     ): F[F[ProducerResult[K, V]]] = send(records)
   }
 
-  private[trace] final class Impl[F[_]: MonadCancelThrow: Tracer: ContextManager](
+  private[trace] final class Impl[F[_]: Concurrent: Tracer: ContextManager](
       metadata: ProducerMetadata.Provider[F],
       config: KafkaTracer.Config
   ) extends ProducerSpans[F] {
 
     private[trace] def injectHeaders[K, V](record: ProducerRecord[K, V]): F[ProducerRecord[K, V]] =
       Tracer[F]
-        .joinOrRoot(record.headers)(Tracer[F].currentSpanContext)
+        .extractSpanContext(record.headers)
         .flatMap {
           // if the record headers already have propagated span details, we don't need to inject anything
           case Some(_) =>
-            MonadCancelThrow[F].pure(record)
+            Concurrent[F].pure(record)
 
           case None =>
             Tracer[F].propagate(record.headers).map(record.withHeaders)
@@ -122,33 +126,55 @@ private[trace] object ProducerSpans {
                 }
                 .build
 
-              MonadCancelThrow[F].uncancelable { poll =>
-                span.resource.allocatedCase
-                  .flatMap { case (res, release) =>
-                    res
+              Ref.of[F, Boolean](false).flatMap { completionStarted =>
+                Concurrent[F].uncancelable { poll =>
+                  span.startUnmanagedHandle.flatMap { handle =>
+                    // Claim result enrichment and finalization together. SpanHandle coordinates completion,
+                    // but annotations performed before complete need the same ownership boundary.
+                    def finishOnce(exitCase: Resource.ExitCase, result: Option[ProducerResult[K, V]]): F[Unit] =
+                      Concurrent[F].uncancelable { _ =>
+                        completionStarted.getAndSet(true).flatMap {
+                          case true  => Concurrent[F].unit
+                          case false =>
+                            result
+                              .traverse_(r => handle.span.addAttributes(Semconv.sendResultAttributes(r)))
+                              .guaranteeCase {
+                                case Outcome.Errored(e) => handle.complete(Resource.ExitCase.Errored(e))
+                                case _                  => handle.complete(exitCase)
+                              }
+                        }
+                      }
+
+                    def finishUnsuccessful[A](outcome: Outcome[F, Throwable, A]): F[Unit] =
+                      outcome match {
+                        case Outcome.Succeeded(_) => Concurrent[F].unit
+                        case Outcome.Errored(e)   => finishOnce(Resource.ExitCase.Errored(e), None)
+                        case Outcome.Canceled()   => finishOnce(Resource.ExitCase.Canceled, None)
+                      }
+
+                    def finishAcknowledgment(outcome: Outcome[F, Throwable, ProducerResult[K, V]]): F[Unit] =
+                      outcome match {
+                        case Outcome.Succeeded(result) =>
+                          result.flatMap(r => finishOnce(Resource.ExitCase.Succeeded, Some(r)))
+                        case other => finishUnsuccessful(other)
+                      }
+
+                    handle
+                      // Capture baggage and custom values with the send span current.
                       .trace(ContextManager[F].captureScope)
                       .flatMap { restore =>
-                        poll(restore(producePrepared(prepared)(send)))
-                          .guaranteeCase {
-                            case Outcome.Succeeded(_) => MonadCancelThrow[F].unit
-                            case Outcome.Errored(e)   => restore(release(Resource.ExitCase.Errored(e)))
-                            case Outcome.Canceled()   => restore(release(Resource.ExitCase.Canceled))
-                          }
-                          .map { awaitResult =>
-                            restore(
-                              awaitResult
-                                .flatTap { result =>
-                                  res.span.addAttributes(Semconv.sendResultAttributes(result))
-                                }
-                                .guaranteeCase {
-                                  case Outcome.Succeeded(_) => release(Resource.ExitCase.Succeeded)
-                                  case Outcome.Errored(e)   => release(Resource.ExitCase.Errored(e))
-                                  case Outcome.Canceled()   => release(Resource.ExitCase.Canceled)
-                                }
-                            )
-                          }
+                        // Allow cancellation during submission; keep successful sends open.
+                        poll(
+                          restore(producePrepared(prepared)(send).guaranteeCase(finishUnsuccessful))
+                        ).map { awaitResult =>
+                          // Restore submission context when acknowledgment runs, including cleanup.
+                          restore(awaitResult.guaranteeCase(finishAcknowledgment))
+                        }
                       }
+                      // Also close the span if context capture or handoff fails.
+                      .guaranteeCase(finishUnsuccessful)
                   }
+                }
               }
             }
           }
@@ -191,10 +217,10 @@ private[trace] object ProducerSpans {
         clientId: Option[String]
     ): F[PreparedRecord[K, V]] =
       Tracer[F]
-        .joinOrRoot(record.headers)(Tracer[F].currentSpanContext)
+        .extractSpanContext(record.headers)
         .flatMap {
           case Some(ctx) =>
-            MonadCancelThrow[F].pure(
+            Concurrent[F].pure(
               PreparedRecord(
                 record = record,
                 needsSendSpanContextInjection = false,
@@ -225,7 +251,7 @@ private[trace] object ProducerSpans {
               }
 
           case None =>
-            MonadCancelThrow[F].pure(
+            Concurrent[F].pure(
               PreparedRecord(
                 record = record,
                 needsSendSpanContextInjection = true,
