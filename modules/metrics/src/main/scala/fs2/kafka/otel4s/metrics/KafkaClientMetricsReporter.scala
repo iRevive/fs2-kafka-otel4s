@@ -25,7 +25,7 @@ import fs2.kafka.otel4s.metrics.internal.ClientMetricsBridge
 import org.apache.kafka.common.{ClusterResource, ClusterResourceListener}
 import org.apache.kafka.common.metrics.{KafkaMetric, MetricsReporter}
 
-/** A Kafka [[org.apache.kafka.common.metrics.MetricsReporter]] that forwards Kafka client metrics to otel4s.
+/** A Kafka `MetricsReporter` that forwards Kafka client metrics to otel4s.
   *
   * Kafka instantiates this class from the `metric.reporters` client property. Do not configure it by hand: use
   * [[KafkaClientMetrics.consumerSettings]] or [[KafkaClientMetrics.producerSettings]], which also set the property that

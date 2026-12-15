@@ -40,7 +40,7 @@ import org.typelevel.otel4s.{Attribute, Attributes}
   * registered per instrument name and reads the current Kafka metrics in its callback.
   *
   * Kafka calls the reporter on its own threads, so state changes are synchronous and instruments are created through a
-  * [[cats.effect.std.Dispatcher]].
+  * `Dispatcher`.
   */
 private[otel4s] final class ClientMetricsBridge[F[_]](meter: Meter[F], dispatcher: Dispatcher[F])(implicit
     F: Sync[F]

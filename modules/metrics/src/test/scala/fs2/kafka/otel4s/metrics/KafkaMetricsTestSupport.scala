@@ -23,22 +23,19 @@ import io.opentelemetry.sdk.metrics.data.{MetricData, MetricDataType}
 import munit.CatsEffectSuite
 import org.typelevel.otel4s.oteljava.testkit.OtelJavaTestkit
 
+/** A flattened metric point: histograms report their count in `value`. */
+final case class Point(attributes: Map[String, String], value: Double)
+
+final case class Metric(
+    name: String,
+    unit: String,
+    description: String,
+    tpe: MetricDataType,
+    points: List[Point],
+    boundaries: List[Double]
+)
+
 trait KafkaMetricsTestSupport extends CatsEffectSuite {
-
-  /** A flattened metric point: histograms report their count in `value`. */
-  final case class Point(attributes: Map[String, String], value: Double)
-
-  final case class Metric(
-      name: String,
-      unit: String,
-      description: String,
-      tpe: MetricDataType,
-      points: List[Point],
-      boundaries: List[Double]
-  ) {
-    def point(attributes: Map[String, String]): Option[Point] =
-      points.find(_.attributes == attributes)
-  }
 
   def testkit: Resource[IO, OtelJavaTestkit[IO]] =
     OtelJavaTestkit.inMemory[IO]()
