@@ -144,7 +144,8 @@
     .</span><span class="identifier">compile</span><span>
     .</span><span class="identifier">onlyOrError</span></code></pre>
         <p>Use <code>.produce(records).flatten</code> to submit records and wait for Kafka to acknowledge them.
-        The send span ends after acknowledgment.</p>
+        The send span ends after acknowledgment. If the returned acknowledgment is evaluated repeatedly
+        or concurrently, the underlying effect runs each time and the send span is finalized once.</p>
         <p>Use the <a href="../interactive-guides/producer-tracing.html">interactive guide</a> to compare spans and outgoing headers.</p>
         
         <h2 id="single-record-spans" class="section"><a class="anchor-link left" href="#single-record-spans"><i class="icofont-laika link">&#xef71;</i></a>Single-record spans</h2>
