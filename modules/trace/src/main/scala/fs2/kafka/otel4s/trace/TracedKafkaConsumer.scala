@@ -16,7 +16,7 @@
 
 package fs2.kafka.otel4s.trace
 
-import cats.effect.{Clock, Concurrent}
+import cats.effect.{Concurrent, Temporal}
 import org.typelevel.otel4s.context.ContextManager
 import fs2.kafka.otel4s.internal.{KafkaObservation, KafkaConsumerClient, KafkaConsumerOperations}
 import cats.syntax.all._
@@ -217,7 +217,7 @@ object TracedKafkaConsumer {
   ): TracedKafkaConsumer[F, K, V] =
     new Noop[F, K, V](underlying)
 
-  final private[otel4s] class Impl[F[_]: Concurrent: Clock: Tracer: ContextManager, K: KafkaMessageKey, V](
+  final private[otel4s] class Impl[F[_]: Temporal: Tracer: ContextManager, K: KafkaMessageKey, V](
       override val underlying: KafkaConsumer[F, K, V],
       config: KafkaTracer.Config,
       observation: KafkaObservation[F]

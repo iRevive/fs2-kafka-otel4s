@@ -17,7 +17,7 @@
 package fs2.kafka.otel4s.metrics.internal
 
 import cats.Applicative
-import cats.effect.{Clock, Deferred, IO, Ref, Resource}
+import cats.effect.{Deferred, IO, Ref, Resource, Temporal}
 import fs2.kafka.otel4s.internal._
 import fs2.kafka.otel4s.trace.KafkaTracingTestSupport
 import io.opentelemetry.sdk.metrics.data.MetricData
@@ -41,11 +41,8 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
     Attribute("messaging.consumer.group.name", "workers")
   )
 
-  private def clock(state: Ref[IO, (FiniteDuration, FiniteDuration)]): Clock[IO] = new Clock[IO] {
-    def applicative: Applicative[IO] = Applicative[IO]
-    def realTime: IO[FiniteDuration] = state.get.map(_._1)
-    def monotonic: IO[FiniteDuration] = state.get.map(_._2)
-  }
+  private def temporal(state: Ref[IO, (FiniteDuration, FiniteDuration)]): Temporal[IO] =
+    TestTemporal(state.get.map(_._1), state.get.map(_._2))
 
   private def assertMetrics(metrics: List[MetricData], expected: MetricExpectation*): Unit =
     MetricExpectations.checkAll(metrics, expected.toList) match {
@@ -90,7 +87,7 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
           fiber <- OperationLifecycle
             .run(metrics.observer[Int](operation, _ => dimensions))(
               work
-            )(implicitly, clock(state))
+            )(temporal(state))
             .attempt
             .start
           _ <- started.get
@@ -218,10 +215,7 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
         calls <- Ref.of[IO, Int](0)
         await <- OperationLifecycle.deferred(metrics.observer[Int](KafkaOperation.Send, _ => dimensions))(
           IO.pure(calls.updateAndGet(_ + 1))
-        )(
-          implicitly,
-          clock(state)
-        )
+        )(temporal(state))
         before <- testkit.collectMetrics
         _ <- IO(
           assert(!MetricExpectations.exists(before, MetricExpectation.name("messaging.client.operation.duration")))
@@ -285,11 +279,11 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
           observer = metrics.observer[Int](KafkaOperation.Process, _ => dimensions)
           first <- OperationLifecycle.run(observer)(
             state.set((1.second, 12.seconds)).as(42)
-          )(implicitly, clock(state))
+          )(temporal(state))
           failed <- OperationLifecycle
             .run(observer)(
               state.set((1.second, 14.seconds)) *> IO.raiseError[Int](businessFailure)
-            )(implicitly, clock(state))
+            )(temporal(state))
             .attempt
           attemptCount <- attempts.get
           reportCount <- reports.get
@@ -334,10 +328,7 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
         }
         await <- OperationLifecycle.deferred(metrics.observer[Int](KafkaOperation.Send, _ => dimensions))(
           IO.pure(work)
-        )(
-          implicitly,
-          clock(state)
-        )
+        )(temporal(state))
         slow <- await.start
         _ <- started.get
         fast <- await.attempt
@@ -424,7 +415,7 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
               case _              => IO.pure(42)
             })
             fiber <- OperationLifecycle
-              .run(observer)(work)(implicitly, clock(state))
+              .run(observer)(work)(temporal(state))
               .attempt
               .start
             _ <- started.get
@@ -506,7 +497,7 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
           .followedBy(contextObserver)
         await <- testkit.contextManager.scope(submission)(
           OperationLifecycle
-            .deferred(observers)(IO.pure(IO.pure(42)))(implicitly, clock(state))
+            .deferred(observers)(IO.pure(IO.pure(42)))(temporal(state))
         )
         _ <- state.set((1.second, 12.seconds))
         _ <- testkit.contextManager.scope(caller)((await *> observe("caller-restored")).start.flatMap(_.joinWithNever))

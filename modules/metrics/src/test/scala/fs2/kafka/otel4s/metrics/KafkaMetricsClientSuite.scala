@@ -16,8 +16,8 @@
 
 package fs2.kafka.otel4s.metrics
 
-import cats.Applicative
-import cats.effect.{Clock, IO, Ref}
+import fs2.kafka.otel4s.internal.TestTemporal
+import cats.effect.{IO, Ref}
 import fs2.kafka._
 import fs2.kafka.otel4s.trace.{StubKafkaConsumer, StubKafkaProducer, TracedKafkaProducer}
 import munit.CatsEffectSuite
@@ -81,12 +81,8 @@ final class KafkaMetricsClientSuite extends CatsEffectSuite {
         implicit val mp: MeterProvider[IO] = kit.meterProvider
         for {
           now <- Ref.of[IO, FiniteDuration](10.seconds)
-          clock = new Clock[IO] {
-            def applicative: Applicative[IO] = Applicative[IO]
-            def realTime: IO[FiniteDuration] = IO.pure(100.seconds)
-            def monotonic: IO[FiniteDuration] = now.get
-          }
-          metrics <- KafkaMetrics.create[IO](KafkaMetrics.Config.default, IO.raiseError[Unit](_))(implicitly, clock, mp)
+          temporal = TestTemporal(IO.pure(100.seconds), now.get)
+          metrics <- KafkaMetrics.create[IO](KafkaMetrics.Config.default, IO.raiseError[Unit](_))(temporal, mp)
           record = ConsumerRecord("orders", 0, 1L, new OpaqueKey("one"), "value")
           raw = StubKafkaConsumer.streaming(List(StubKafkaConsumer.committableRecord(record)))
           consumer = metrics.consumer(raw)

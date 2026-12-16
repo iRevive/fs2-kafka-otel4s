@@ -16,7 +16,7 @@
 
 package fs2.kafka.otel4s
 
-import cats.effect.{Clock, Concurrent, Resource}
+import cats.effect.{Concurrent, Resource, Temporal}
 import cats.syntax.all._
 import fs2.Chunk
 import fs2.kafka._
@@ -78,7 +78,7 @@ object KafkaTelemetry {
     * Although disabled providers are not initialized, this combined factory requires both provider capabilities; use
     * the standalone factories when only one capability is available.
     */
-  def create[F[_]: Concurrent: Clock: TracerProvider: MeterProvider: ContextManager](
+  def create[F[_]: Temporal: TracerProvider: MeterProvider: ContextManager](
       config: Config,
       reportError: Throwable => F[Unit]
   ): F[KafkaTelemetry[F]] = {
@@ -94,7 +94,7 @@ object KafkaTelemetry {
     } yield new Impl(tracer, metricHandle)
   }
 
-  def resource[F[_]: Concurrent: Clock: TracerProvider: MeterProvider: ContextManager](
+  def resource[F[_]: Temporal: TracerProvider: MeterProvider: ContextManager](
       config: Config,
       reportError: Throwable => F[Unit]
   ): Resource[F, KafkaTelemetry[F]] = Resource.eval(create(config, reportError))

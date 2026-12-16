@@ -17,7 +17,6 @@
 package fs2.kafka.otel4s.trace
 
 import cats.Parallel
-import cats.effect.{Clock, Concurrent}
 import cats.effect.Temporal
 import cats.effect.kernel.instances.spawn
 import cats.syntax.all._
@@ -223,7 +222,7 @@ object ConsumerSpans {
 
   }
 
-  private[trace] def apply[F[_]: Concurrent: Clock: Tracer: ContextManager](
+  private[trace] def apply[F[_]: Temporal: Tracer: ContextManager](
       metadata: ConsumerMetadata.Provider[F],
       config: KafkaTracer.Config,
       observation: KafkaObservation[F]
@@ -248,7 +247,7 @@ object ConsumerSpans {
 
   }
 
-  private[trace] final class Impl[F[_]: Concurrent: Clock: Tracer: ContextManager](
+  private[trace] final class Impl[F[_]: Temporal: Tracer: ContextManager](
       metadata: ConsumerMetadata.Provider[F],
       config: KafkaTracer.Config,
       observation: KafkaObservation[F]
@@ -345,7 +344,7 @@ object ConsumerSpans {
             Semconv.commitSpanContext(records, resolved.clientId, resolved.groupId)
           val setup = config.commitSpanSetup(context)
           execute(KafkaOperation.Commit, KafkaRecordMetadata.consumer(records, resolved.groupId), setup) { value =>
-            Concurrent[F].pure(
+            Temporal[F].pure(
               Tracer[F]
                 .spanBuilder(value.spanName)
                 .root
@@ -365,7 +364,7 @@ object ConsumerSpans {
             Semconv.offsetCommitSpanContext(offsets, resolved.clientId, resolved.groupId)
           val setup = config.commitSpanSetup(context)
           execute(KafkaOperation.Commit, KafkaRecordMetadata.offsets(offsets, resolved.groupId), setup) { value =>
-            Concurrent[F].pure(
+            Temporal[F].pure(
               Tracer[F]
                 .spanBuilder(value.spanName)
                 .root

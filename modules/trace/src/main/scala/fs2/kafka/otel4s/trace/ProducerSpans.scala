@@ -16,7 +16,7 @@
 
 package fs2.kafka.otel4s.trace
 
-import cats.effect.{Clock, Concurrent}
+import cats.effect.Temporal
 import cats.syntax.all._
 import fs2.kafka._
 import fs2.kafka.otel4s.internal._
@@ -59,7 +59,7 @@ sealed trait ProducerSpans[F[_]] {
 
 private[trace] object ProducerSpans {
 
-  def apply[F[_]: Concurrent: Clock: Tracer: ContextManager](
+  def apply[F[_]: Temporal: Tracer: ContextManager](
       metadata: ProducerMetadata.Provider[F],
       config: KafkaTracer.Config,
       observation: KafkaObservation[F]
@@ -73,7 +73,7 @@ private[trace] object ProducerSpans {
     ): F[F[ProducerResult[K, V]]] = send(records)
   }
 
-  private[trace] final class Impl[F[_]: Concurrent: Clock: Tracer: ContextManager](
+  private[trace] final class Impl[F[_]: Temporal: Tracer: ContextManager](
       metadata: ProducerMetadata.Provider[F],
       config: KafkaTracer.Config,
       observation: KafkaObservation[F]
@@ -85,7 +85,7 @@ private[trace] object ProducerSpans {
         .flatMap {
           // if the record headers already have propagated span details, we don't need to inject anything
           case Some(_) =>
-            Concurrent[F].pure(record)
+            Temporal[F].pure(record)
 
           case None =>
             Tracer[F].propagate(record.headers).map(record.withHeaders)
@@ -106,7 +106,7 @@ private[trace] object ProducerSpans {
           val context = Semconv.sendSpanContext(prepared.records, resolved.clientId)
           val injected =
             if (prepared.injectSendSpanContext) injectHeaders(prepared.records)
-            else Concurrent[F].pure(prepared.records)
+            else Temporal[F].pure(prepared.records)
           config.sendSpanSetup(context) match {
             case None => ContextManager[F].captureScope.map(restore => KafkaPreparedSend(injected, None, restore))
             case Some(value) =>
@@ -123,7 +123,7 @@ private[trace] object ProducerSpans {
                 value.finalizationStrategy,
                 result => Semconv.sendResultAttributes(result)
               )
-              Concurrent[F].pure(KafkaPreparedSend(injected, Some(observer), cats.arrow.FunctionK.id[F]))
+              Temporal[F].pure(KafkaPreparedSend(injected, Some(observer), cats.arrow.FunctionK.id[F]))
           }
         }
       }
@@ -157,7 +157,7 @@ private[trace] object ProducerSpans {
         .extractSpanContext(record.headers)
         .flatMap {
           case Some(ctx) =>
-            Concurrent[F].pure(
+            Temporal[F].pure(
               PreparedRecord(
                 record = record,
                 needsSendSpanContextInjection = false,
@@ -188,7 +188,7 @@ private[trace] object ProducerSpans {
               }
 
           case None =>
-            Concurrent[F].pure(
+            Temporal[F].pure(
               PreparedRecord(
                 record = record,
                 needsSendSpanContextInjection = true,

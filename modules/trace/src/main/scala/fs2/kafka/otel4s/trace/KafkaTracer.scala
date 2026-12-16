@@ -16,7 +16,7 @@
 
 package fs2.kafka.otel4s.trace
 
-import cats.effect.{Clock, Concurrent, Resource}
+import cats.effect.{Concurrent, Resource, Temporal}
 import cats.syntax.functor._
 import cats.syntax.semigroup._
 import fs2.kafka.{KafkaConsumer, KafkaProducer}
@@ -458,12 +458,12 @@ object KafkaTracer {
     * with the context captured before sending, including the send span, baggage, and custom values, even in another
     * fiber. The caller's context is restored after success, failure, or cancellation.
     */
-  def create[F[_]: Concurrent: Clock: TracerProvider: ContextManager](
+  def create[F[_]: Temporal: TracerProvider: ContextManager](
       config: Config
   ): F[KafkaTracer[F]] =
     instrumented(config, KafkaObservation.noop[F])
 
-  private[otel4s] def instrumented[F[_]: Concurrent: Clock: TracerProvider: ContextManager](
+  private[otel4s] def instrumented[F[_]: Temporal: TracerProvider: ContextManager](
       config: Config,
       observation: KafkaObservation[F]
   ): F[KafkaTracer[F]] =
@@ -482,12 +482,12 @@ object KafkaTracer {
     * Get the implicit context manager and tracer provider from the same otel4s instance. See [[create]] for how
     * producer acknowledgments preserve context.
     */
-  def resource[F[_]: Concurrent: Clock: TracerProvider: ContextManager](
+  def resource[F[_]: Temporal: TracerProvider: ContextManager](
       config: Config
   ): Resource[F, KafkaTracer[F]] =
     Resource.eval(create(config))
 
-  final private class Impl[F[_]: Concurrent: Clock: Tracer: ContextManager](
+  final private class Impl[F[_]: Temporal: Tracer: ContextManager](
       config: Config,
       observation: KafkaObservation[F]
   ) extends KafkaTracer[F] {

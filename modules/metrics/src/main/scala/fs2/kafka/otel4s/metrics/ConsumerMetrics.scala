@@ -16,7 +16,7 @@
 
 package fs2.kafka.otel4s.metrics
 
-import cats.effect.{Clock, Concurrent}
+import cats.effect.Temporal
 import fs2.Chunk
 import fs2.kafka._
 import fs2.kafka.otel4s.internal._
@@ -40,14 +40,14 @@ sealed trait ConsumerMetrics[F[_]] {
 }
 
 object ConsumerMetrics {
-  private[metrics] def create[F[_]: Concurrent: Clock](
+  private[metrics] def create[F[_]: Temporal](
       observation: KafkaObservation[F],
       groupId: Option[String]
   ): ConsumerMetrics[F] =
     new ConsumerMetrics[F] {
       private val runner = new KafkaOperationRunner[F](observation)
       private def run[A](operation: KafkaOperation, metadata: => KafkaOperationMetadata)(fa: F[A]): F[A] =
-        runner.run(operation, metadata, Concurrent[F].pure(Option.empty[OperationObserver[F, A]]))(fa)
+        runner.run(operation, metadata, Temporal[F].pure(Option.empty[OperationObserver[F, A]]))(fa)
       def process[K, V, A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] =
         processBatch(Chunk.singleton(record))(fa)
       def processBatch[K, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =

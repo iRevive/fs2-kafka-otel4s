@@ -120,7 +120,7 @@ lazy val trace = project
       "version" -> version.value
     )
   )
-  .dependsOn(core)
+  .dependsOn(core % "compile->compile;test->test")
 
 lazy val metrics = project
   .enablePlugins(BuildInfoPlugin)
@@ -137,7 +137,7 @@ lazy val metrics = project
       "org.typelevel" %% "otel4s-oteljava-testkit" % Versions.otel4s % Test,
     ),
   )
-  .dependsOn(core, trace % "test->test")
+  .dependsOn(core % "compile->compile;test->test", trace % "test->test")
 
 lazy val telemetry = project
   .in(file("modules/telemetry"))
@@ -147,7 +147,7 @@ lazy val telemetry = project
     name := "fs2-kafka-otel4s",
     libraryDependencies += "org.typelevel" %% "otel4s-oteljava-testkit" % Versions.otel4s % Test,
   )
-  .dependsOn(trace, metrics, trace % "test->test")
+  .dependsOn(trace, metrics, core % "test->test", trace % "test->test")
 
 lazy val site = project
   .in(file("modules/site"))

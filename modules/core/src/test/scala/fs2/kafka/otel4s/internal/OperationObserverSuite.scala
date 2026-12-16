@@ -16,20 +16,16 @@
 
 package fs2.kafka.otel4s.internal
 
-import cats.Applicative
 import cats.arrow.FunctionK
-import cats.effect.{Clock, Deferred, IO, Ref, Resource}
+import cats.effect.{Deferred, IO, Ref, Resource, Temporal}
 import cats.syntax.all._
 import munit.CatsEffectSuite
 
 import scala.concurrent.duration._
 
 final class OperationObserverSuite extends CatsEffectSuite {
-  private def clock(state: Ref[IO, (FiniteDuration, FiniteDuration)]): Clock[IO] = new Clock[IO] {
-    def applicative: Applicative[IO] = Applicative[IO]
-    def realTime: IO[FiniteDuration] = state.get.map(_._1)
-    def monotonic: IO[FiniteDuration] = state.get.map(_._2)
-  }
+  private def temporal(state: Ref[IO, (FiniteDuration, FiniteDuration)]): Temporal[IO] =
+    TestTemporal(state.get.map(_._1), state.get.map(_._2))
 
   private def observer(complete: OperationCompletion[Int] => IO[Unit]): OperationObserver[IO, Int] =
     new OperationObserver[IO, Int] {
@@ -40,13 +36,13 @@ final class OperationObserverSuite extends CatsEffectSuite {
   test("observers share the same frozen interval, independently of wall-clock changes and recording overhead") {
     for {
       state <- Ref.of[IO, (FiniteDuration, FiniteDuration)]((100.seconds, 10.seconds))
-      c = clock(state)
+      c = temporal(state)
       completed <- Ref.of[IO, Vector[OperationCompletion[Int]]](Vector.empty)
       outer = observer(value => completed.update(_ :+ value))
       inner = observer(value => completed.update(_ :+ value) *> state.set((1.second, 50.seconds)))
       result <- OperationLifecycle.run(outer.followedBy(inner))(
         state.set((500.seconds, 12.seconds)).as(42)
-      )(implicitly, c)
+      )(c)
       values <- completed.get
     } yield {
       val expected = OperationCompletion(OperationTime(100.seconds, 2.seconds), Resource.ExitCase.Succeeded, Some(42))
@@ -61,14 +57,14 @@ final class OperationObserverSuite extends CatsEffectSuite {
       val failure = new RuntimeException("failed")
       for {
         state <- Ref.of[IO, (FiniteDuration, FiniteDuration)]((100.seconds, 10.seconds))
-        c = clock(state)
+        c = temporal(state)
         completed <- Ref.of[IO, Vector[OperationCompletion[Int]]](Vector.empty)
         started <- Deferred[IO, Unit]
         work = state.set((1.second, 13.seconds)) *> started.complete(()) *> (
           if (outcome == "failure") IO.raiseError[Int](failure) else IO.never[Int]
         )
         fiber <- OperationLifecycle
-          .run(observer(value => completed.update(_ :+ value)))(work)(implicitly, c)
+          .run(observer(value => completed.update(_ :+ value)))(work)(c)
           .attempt
           .start
         _ <- started.get
@@ -85,12 +81,12 @@ final class OperationObserverSuite extends CatsEffectSuite {
   test("deferred observations include delay before awaiting and complete once without memoizing effects") {
     for {
       state <- Ref.of[IO, (FiniteDuration, FiniteDuration)]((100.seconds, 10.seconds))
-      c = clock(state)
+      c = temporal(state)
       completed <- Ref.of[IO, Vector[OperationCompletion[Int]]](Vector.empty)
       calls <- Ref.of[IO, Int](0)
       await <- OperationLifecycle.deferred(observer(value => completed.update(_ :+ value)))(
         state.set((500.seconds, 11.seconds)).as(calls.updateAndGet(_ + 1))
-      )(implicitly, c)
+      )(c)
       before <- completed.get
       _ <- state.set((1.second, 20.seconds))
       first <- await

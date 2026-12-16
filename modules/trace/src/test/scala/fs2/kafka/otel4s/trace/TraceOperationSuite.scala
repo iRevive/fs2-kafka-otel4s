@@ -16,8 +16,7 @@
 
 package fs2.kafka.otel4s.trace
 
-import cats.Applicative
-import cats.effect.{Clock, IO, Ref, Resource}
+import cats.effect.{IO, Ref, Resource}
 import cats.syntax.all._
 import scala.concurrent.duration._
 import fs2.kafka.otel4s.internal._
@@ -40,11 +39,7 @@ final class TraceOperationSuite extends KafkaTracingTestSupport {
       implicit val cm: ContextManager[IO] = kit.contextManager
       for {
         now <- Ref.of[IO, FiniteDuration](10.seconds)
-        clock = new Clock[IO] {
-          def applicative: Applicative[IO] = Applicative[IO]
-          def realTime: IO[FiniteDuration] = IO.pure(100.seconds)
-          def monotonic: IO[FiniteDuration] = now.get
-        }
+        temporal = TestTemporal(IO.pure(100.seconds), now.get)
         tracer <- kit.tracerProvider.get("test")
         result <- {
           val updates: SpanFinalizer.Strategy = { case outcome: Resource.ExitCase.Errored =>
@@ -62,7 +57,7 @@ final class TraceOperationSuite extends KafkaTracingTestSupport {
           OperationLifecycle
             .run(
               TraceOperation.observer[IO, Int](tracer.spanBuilder("operation"), updates).followedBy(slow)
-            )(now.set(12.seconds) *> IO.raiseError[Int](failure))(implicitly, clock)
+            )(now.set(12.seconds) *> IO.raiseError[Int](failure))(temporal)
             .attempt
         }
         spans <- kit.finishedSpans

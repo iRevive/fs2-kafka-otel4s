@@ -16,11 +16,10 @@
 
 package fs2.kafka.otel4s.trace
 
-import cats.effect.Clock
 import fs2.kafka.otel4s.internal.{KafkaObservation, KafkaProducerBinding, KafkaProducerClient}
 
 import cats.Applicative
-import cats.effect.{Concurrent, Resource}
+import cats.effect.{Resource, Temporal}
 import fs2.kafka._
 import org.apache.kafka.clients.consumer.{ConsumerGroupMetadata, OffsetAndMetadata}
 import org.apache.kafka.common.{Metric, MetricName, PartitionInfo, TopicPartition}
@@ -145,7 +144,7 @@ object TracedKafkaProducer {
   ): TracedKafkaProducer[F, K, V] =
     new Noop[F, K, V](underlying)
 
-  final private[otel4s] class Impl[F[_]: Concurrent: Clock: Tracer: ContextManager, K: KafkaMessageKey, V](
+  final private[otel4s] class Impl[F[_]: Temporal: Tracer: ContextManager, K: KafkaMessageKey, V](
       underlying: KafkaProducer.WithSettings[F, K, V],
       config: KafkaTracer.Config,
       observation: KafkaObservation[F],

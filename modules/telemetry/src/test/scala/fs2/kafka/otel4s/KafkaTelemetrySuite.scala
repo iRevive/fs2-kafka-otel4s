@@ -16,8 +16,8 @@
 
 package fs2.kafka.otel4s
 
-import cats.Applicative
-import cats.effect.{Clock, IO, Ref}
+import fs2.kafka.otel4s.internal.TestTemporal
+import cats.effect.{IO, Ref}
 import fs2.kafka._
 import fs2.kafka.otel4s.metrics.KafkaMetrics
 import fs2.kafka.otel4s.trace._
@@ -43,16 +43,12 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
           implicit val cm: ContextManager[IO] = kit.contextManager
           for {
             now <- Ref.of[IO, FiniteDuration](10.seconds)
-            clock = new Clock[IO] {
-              def applicative: Applicative[IO] = Applicative[IO]
-              def realTime: IO[FiniteDuration] = IO.pure(100.seconds)
-              def monotonic: IO[FiniteDuration] = now.get
-            }
+            temporal = TestTemporal(IO.pure(100.seconds), now.get)
             config = (if (tracing) KafkaTelemetry.Config.default else KafkaTelemetry.Config.default.withoutTracing)
             configured =
               if (metrics) config.withMetrics(KafkaMetrics.Config.default.withDestinationNames(Set("orders")))
               else config.withoutMetrics
-            telemetry <- KafkaTelemetry.create[IO](configured, IO.raiseError[Unit](_))(implicitly, clock, tp, mp, cm)
+            telemetry <- KafkaTelemetry.create[IO](configured, IO.raiseError[Unit](_))(temporal, tp, mp, cm)
             producer <- StubKafkaProducer.recorder[String, String]()
             records = ProducerRecords.one(ProducerRecord("orders", "key", "value"))
             await <-
@@ -153,13 +149,9 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
           val failure = new IllegalStateException("handler")
           for {
             now <- Ref.of[IO, FiniteDuration](10.seconds)
-            clock = new Clock[IO] {
-              def applicative: Applicative[IO] = Applicative[IO]
-              def realTime: IO[FiniteDuration] = IO.pure(100.seconds)
-              def monotonic: IO[FiniteDuration] = now.get
-            }
+            temporal = TestTemporal(IO.pure(100.seconds), now.get)
             telemetry <- KafkaTelemetry
-              .create[IO](KafkaTelemetry.Config.default, IO.raiseError[Unit](_))(implicitly, clock, tp, mp, cm)
+              .create[IO](KafkaTelemetry.Config.default, IO.raiseError[Unit](_))(temporal, tp, mp, cm)
             work = now.set(12.seconds) *> (outcome match {
               case "error"  => IO.raiseError[Unit](failure)
               case "cancel" => IO.canceled *> IO.never[Unit]

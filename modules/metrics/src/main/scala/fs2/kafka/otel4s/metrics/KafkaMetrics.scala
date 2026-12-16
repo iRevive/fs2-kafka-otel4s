@@ -16,7 +16,7 @@
 
 package fs2.kafka.otel4s.metrics
 
-import cats.effect.{Clock, Concurrent, Resource}
+import cats.effect.{Resource, Temporal}
 import cats.syntax.all._
 import fs2.Chunk
 import fs2.kafka._
@@ -104,7 +104,7 @@ object KafkaMetrics {
     }
   }
 
-  def create[F[_]: Concurrent: Clock: MeterProvider](
+  def create[F[_]: Temporal: MeterProvider](
       config: Config,
       reportError: Throwable => F[Unit]
   ): F[KafkaMetrics[F]] =
@@ -115,13 +115,13 @@ object KafkaMetrics {
       .flatMap(meter => MessagingMetrics.create(meter, reportError))
       .map(new Impl[F](_, config))
 
-  def resource[F[_]: Concurrent: Clock: MeterProvider](
+  def resource[F[_]: Temporal: MeterProvider](
       config: Config,
       reportError: Throwable => F[Unit]
   ): Resource[F, KafkaMetrics[F]] =
     Resource.eval(create(config, reportError))
 
-  private final class Impl[F[_]: Concurrent: Clock](
+  private final class Impl[F[_]: Temporal](
       metrics: MessagingMetrics[F],
       config: Config
   ) extends KafkaMetrics[F] {
@@ -213,7 +213,7 @@ object KafkaMetrics {
             completion => dimensions(completion.result.fold(metadata)(resultMetadata))
           )
       def delivered(counts: => Map[KafkaDestination, Long], group: Option[String]): F[Unit] =
-        if (!config.deliveryEnabled) Concurrent[F].unit
+        if (!config.deliveryEnabled) Temporal[F].unit
         else
           counts.toList.traverse_ { case (destination, count) =>
             metrics.delivered(dimensions(KafkaOperationMetadata(Set(destination), group)), count)
@@ -224,7 +224,7 @@ object KafkaMetrics {
     def consumerMetrics(groupId: Option[String]): ConsumerMetrics[F] = ConsumerMetrics.create(observation, groupId)
 
     private def recordSendAttempt(topic: String, partition: Option[Int], error: Option[Throwable]): F[Unit] =
-      if (!config.attemptsEnabled) Concurrent[F].unit
+      if (!config.attemptsEnabled) Temporal[F].unit
       else
         metrics.sent(dimensions(KafkaOperationMetadata(Set(KafkaDestination(topic, partition.map(_.toString))))), error)
   }

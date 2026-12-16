@@ -16,7 +16,7 @@
 
 package fs2.kafka.otel4s.metrics
 
-import cats.effect.{Clock, Concurrent}
+import cats.effect.Temporal
 import fs2.kafka._
 import fs2.kafka.otel4s.internal._
 
@@ -36,7 +36,7 @@ sealed trait ProducerMetrics[F[_]] {
 }
 
 object ProducerMetrics {
-  private[metrics] def create[F[_]: Concurrent: Clock](
+  private[metrics] def create[F[_]: Temporal](
       observation: KafkaObservation[F],
       attempted: (String, Option[Int], Option[Throwable]) => F[Unit]
   ): ProducerMetrics[F] = new ProducerMetrics[F] {
@@ -46,9 +46,9 @@ object ProducerMetrics {
     )(send: ProducerRecords[K, V] => F[F[ProducerResult[K, V]]]): F[F[ProducerResult[K, V]]] =
       runner.send(
         records,
-        Concurrent[F].pure(
+        Temporal[F].pure(
           KafkaPreparedSend(
-            Concurrent[F].pure(records),
+            Temporal[F].pure(records),
             None,
             cats.arrow.FunctionK.id[F]
           )
