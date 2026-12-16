@@ -22,7 +22,7 @@ import cats.syntax.semigroup._
 import fs2.kafka.{KafkaConsumer, KafkaProducer}
 import org.typelevel.otel4s.semconv.attributes.{ErrorAttributes, ServerAttributes}
 import org.typelevel.otel4s.context.ContextManager
-import org.typelevel.otel4s.trace.{StatusCode, Tracer, TracerProvider}
+import org.typelevel.otel4s.trace.{SpanFinalizer, StatusCode, Tracer, TracerProvider}
 import fs2.kafka.otel4s.internal.{KafkaObservation, OperationOutcome}
 import org.typelevel.otel4s.{Attribute, Attributes}
 
@@ -228,21 +228,21 @@ object KafkaTracer {
       val commitSpanSetup: CommitSpanContext => Option[SpanSetup.Commit] =
         ctx => Some(SpanSetup.Commit("commit", Option.when(ctx.topics.size == 1)(ctx.topics.head)))
 
-      val spanFinalizationStrategy: SpanFinalization.Strategy = {
+      val spanFinalizationStrategy: SpanFinalizer.Strategy = {
         case Resource.ExitCase.Errored(e) =>
           val errorType = OperationOutcome.failureType(e)
 
           val setStatus = Option(e.getMessage)
-            .map(message => SpanFinalization.setStatus(StatusCode.Error, message))
-            .getOrElse(SpanFinalization.setStatus(StatusCode.Error))
+            .map(message => SpanFinalizer.setStatus(StatusCode.Error, message))
+            .getOrElse(SpanFinalizer.setStatus(StatusCode.Error))
 
-          SpanFinalization.recordException(e) |+|
-            SpanFinalization.addAttribute(ErrorAttributes.ErrorType(errorType)) |+|
+          SpanFinalizer.recordException(e) |+|
+            SpanFinalizer.addAttribute(ErrorAttributes.ErrorType(errorType)) |+|
             setStatus
 
         case Resource.ExitCase.Canceled =>
-          SpanFinalization.addAttribute(ErrorAttributes.ErrorType(OperationOutcome.canceledErrorType)) |+|
-            SpanFinalization.setStatus(StatusCode.Error, "canceled")
+          SpanFinalizer.addAttribute(ErrorAttributes.ErrorType(OperationOutcome.canceledErrorType)) |+|
+            SpanFinalizer.setStatus(StatusCode.Error, "canceled")
       }
 
     }
@@ -260,9 +260,9 @@ object KafkaTracer {
         */
       def attributes: Attributes
 
-      /** Finalization strategy applied when building the span.
+      /** Updates selected when the span completes. The library owns span end and its timestamp.
         */
-      def finalizationStrategy: SpanFinalization.Strategy
+      def finalizationStrategy: SpanFinalizer.Strategy
 
     }
 
@@ -273,7 +273,7 @@ object KafkaTracer {
         def apply(
             spanName: String,
             attributes: Attributes,
-            finalizationStrategy: SpanFinalization.Strategy
+            finalizationStrategy: SpanFinalizer.Strategy
         ): Send =
           SendImpl(spanName, attributes, finalizationStrategy)
 
@@ -286,7 +286,7 @@ object KafkaTracer {
         def apply(
             spanName: String,
             attributes: Attributes,
-            finalizationStrategy: SpanFinalization.Strategy
+            finalizationStrategy: SpanFinalizer.Strategy
         ): Receive =
           ReceiveImpl(spanName, attributes, finalizationStrategy)
 
@@ -307,7 +307,7 @@ object KafkaTracer {
         def apply(
             spanName: String,
             attributes: Attributes,
-            finalizationStrategy: SpanFinalization.Strategy,
+            finalizationStrategy: SpanFinalizer.Strategy,
             relationship: ProcessSpanRelationship = ProcessSpanRelationship.Link
         ): Process =
           ProcessImpl(spanName, attributes, finalizationStrategy, relationship)
@@ -321,7 +321,7 @@ object KafkaTracer {
         def apply(
             spanName: String,
             attributes: Attributes,
-            finalizationStrategy: SpanFinalization.Strategy
+            finalizationStrategy: SpanFinalizer.Strategy
         ): Commit =
           CommitImpl(spanName, attributes, finalizationStrategy)
 
@@ -335,19 +335,19 @@ object KafkaTracer {
       final private case class SendImpl(
           spanName: String,
           attributes: Attributes,
-          finalizationStrategy: SpanFinalization.Strategy
+          finalizationStrategy: SpanFinalizer.Strategy
       ) extends Send
 
       final private case class ReceiveImpl(
           spanName: String,
           attributes: Attributes,
-          finalizationStrategy: SpanFinalization.Strategy
+          finalizationStrategy: SpanFinalizer.Strategy
       ) extends Receive
 
       final private case class ProcessImpl(
           spanName: String,
           attributes: Attributes,
-          finalizationStrategy: SpanFinalization.Strategy,
+          finalizationStrategy: SpanFinalizer.Strategy,
           relationship: ProcessSpanRelationship
       ) extends Process {
 
@@ -359,7 +359,7 @@ object KafkaTracer {
       final private case class CommitImpl(
           spanName: String,
           attributes: Attributes,
-          finalizationStrategy: SpanFinalization.Strategy
+          finalizationStrategy: SpanFinalizer.Strategy
       ) extends Commit
 
     }

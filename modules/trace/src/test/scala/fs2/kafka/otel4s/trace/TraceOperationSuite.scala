@@ -23,6 +23,7 @@ import scala.concurrent.duration._
 import fs2.kafka.otel4s.internal._
 import fs2.kafka.otel4s.trace.internal.TraceOperation
 import org.typelevel.otel4s.{Attribute, Attributes}
+import org.typelevel.otel4s.trace.SpanFinalizer
 import org.typelevel.otel4s.context.ContextManager
 import org.typelevel.otel4s.oteljava.testkit.OtelJavaTestkit
 import org.typelevel.otel4s.oteljava.testkit.trace.{EventExpectation, SpanExpectation, TraceForestExpectation}
@@ -30,8 +31,8 @@ import org.typelevel.otel4s.oteljava.testkit.trace.{EventExpectation, SpanExpect
 final class TraceOperationSuite extends KafkaTracingTestSupport {
   private val failure = new IllegalStateException("finalizer")
   private def throwingGuard: Boolean = throw failure
-  private def strategy(guard: Boolean): SpanFinalization.Strategy =
-    if (guard) { case _ if throwingGuard => SpanFinalization.addAttributes(Attributes.empty) }
+  private def strategy(guard: Boolean): SpanFinalizer.Strategy =
+    if (guard) { case _ if throwingGuard => SpanFinalizer.addAttributes(Attributes.empty) }
     else { case _ => throw failure }
 
   for (
@@ -127,8 +128,8 @@ final class TraceOperationSuite extends KafkaTracingTestSupport {
         }
         tracer <- kit.tracerProvider.get("test")
         result <- {
-          val updates: SpanFinalization.Strategy = { case outcome: Resource.ExitCase.Errored =>
-            KafkaTracer.Config.Defaults.spanFinalizationStrategy(outcome) |+| SpanFinalization.addEvent("completed")
+          val updates: SpanFinalizer.Strategy = { case outcome: Resource.ExitCase.Errored =>
+            KafkaTracer.Config.Defaults.spanFinalizationStrategy(outcome) |+| SpanFinalizer.addEvent("completed")
           }
           val slow = new OperationObserver[IO, Int] {
             def start(time: OperationStart): Resource[IO, ObservedOperation[IO, Int]] =

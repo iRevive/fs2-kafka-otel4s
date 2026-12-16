@@ -20,20 +20,19 @@ import cats.effect.{Concurrent, Ref, Resource}
 import cats.effect.syntax.all._
 import cats.syntax.all._
 import fs2.kafka.otel4s.internal._
-import fs2.kafka.otel4s.trace.SpanFinalization
 import org.typelevel.otel4s.context.ContextManager
 import org.typelevel.otel4s.Attributes
-import org.typelevel.otel4s.trace.{SpanBuilder, SpanFinalizer}
+import org.typelevel.otel4s.trace.{Span, SpanBuilder, SpanFinalizer}
 
 private[otel4s] object TraceOperation {
   def observer[F[_]: Concurrent: ContextManager, A](
       builder: SpanBuilder[F],
-      finalization: SpanFinalization.Strategy
+      finalization: SpanFinalizer.Strategy
   ): OperationObserver[F, A] = resultObserver(builder, finalization, (_: A) => Attributes.empty)
 
   def resultObserver[F[_]: Concurrent: ContextManager, A](
       builder: SpanBuilder[F],
-      finalization: SpanFinalization.Strategy,
+      finalization: SpanFinalizer.Strategy,
       onSuccess: A => Attributes
   ): OperationObserver[F, A] = new OperationObserver[F, A] {
     def start(time: OperationStart): Resource[F, ObservedOperation[F, A]] =
@@ -48,7 +47,7 @@ private[otel4s] object TraceOperation {
           ) { (handle, outcome) =>
             ended.getAndSet(true).flatMap {
               case true  => Concurrent[F].unit
-              case false => SpanFinalization.run(handle.span, finalization, outcome).guarantee(handle.complete(outcome))
+              case false => applyFinalization(handle.span, finalization, outcome).guarantee(handle.complete(outcome))
             }
           }
           .evalMap { handle =>
@@ -62,7 +61,7 @@ private[otel4s] object TraceOperation {
                       Concurrent[F].unit
                         .flatMap { _ =>
                           completion.result.traverse_(value => handle.span.addAttributes(onSuccess(value))) *>
-                            SpanFinalization.run(handle.span, finalization, completion.outcome)
+                            applyFinalization(handle.span, finalization, completion.outcome)
                         }
                         .guarantee(handle.complete(completion.outcome, completion.time.end))
                   }
@@ -71,4 +70,14 @@ private[otel4s] object TraceOperation {
           }
       }
   }
+
+  private def applyFinalization[F[_]: Concurrent](
+      span: Span[F],
+      strategy: SpanFinalizer.Strategy,
+      outcome: Resource.ExitCase
+  ): F[Unit] =
+    Concurrent[F].unit.flatMap { _ =>
+      if (span.backend.meta.isEnabled) strategy.lift(outcome).traverse_(_.applyTo(span))
+      else Concurrent[F].unit
+    }
 }

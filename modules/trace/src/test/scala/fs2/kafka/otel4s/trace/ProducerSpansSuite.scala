@@ -35,7 +35,7 @@ import org.typelevel.otel4s.semconv.experimental.attributes.{
   MessagingExperimentalAttributes
 }
 import org.typelevel.otel4s.{Attribute, Attributes}
-import org.typelevel.otel4s.trace.TracerProvider
+import org.typelevel.otel4s.trace.{SpanFinalizer, TracerProvider}
 
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -289,9 +289,9 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
       implicit val tp: TracerProvider[IO] = testkit.tracerProvider
       implicit val contextManager: ContextManager[IO] = testkit.contextManager
       val finalizations = new AtomicInteger(0)
-      val strategy: SpanFinalization.Strategy = { case Resource.ExitCase.Succeeded =>
+      val strategy: SpanFinalizer.Strategy = { case Resource.ExitCase.Succeeded =>
         finalizations.incrementAndGet()
-        SpanFinalization.addAttribute(Attribute("test.finalized", true))
+        SpanFinalizer.addAttribute(Attribute("test.finalized", true))
       }
       val config = KafkaTracer.Config.default.withSendSpanSetup { _ =>
         Some(KafkaTracer.Config.SpanSetup.Send("send orders", Attributes.empty, strategy))

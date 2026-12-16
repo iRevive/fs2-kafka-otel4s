@@ -169,7 +169,7 @@ private[trace] object ProducerSpans {
             Tracer[F]
               .spanBuilder(Semconv.createSpanName(record.topic))
               .withSpanKind(SpanKind.Producer)
-              .withFinalizationStrategy(SpanFinalization.toOtel(KafkaTracer.Config.Defaults.spanFinalizationStrategy))
+              .withFinalizationStrategy(KafkaTracer.Config.Defaults.spanFinalizationStrategy)
               .addAttributes(
                 Semconv.createAttributes(record, clientId) ++ config.constAttributes
               )

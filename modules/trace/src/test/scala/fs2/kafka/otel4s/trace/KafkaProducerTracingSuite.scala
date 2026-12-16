@@ -35,6 +35,7 @@ import org.typelevel.otel4s.semconv.experimental.attributes.{
   KafkaExperimentalAttributes,
   MessagingExperimentalAttributes
 }
+import org.typelevel.otel4s.trace.SpanFinalizer
 import org.typelevel.otel4s.Attributes
 
 import scala.annotation.nowarn
@@ -676,7 +677,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
                     MessagingExperimentalAttributes.MessagingOperationType("publish")
                   ),
                   finalizationStrategy = { case Resource.ExitCase.Succeeded =>
-                    SpanFinalization.addAttribute(
+                    SpanFinalizer.addAttribute(
                       MessagingExperimentalAttributes.MessagingBatchMessageCount(
                         ctx.recordCount.toLong
                       )
