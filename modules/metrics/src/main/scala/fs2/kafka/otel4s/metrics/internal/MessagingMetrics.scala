@@ -64,8 +64,8 @@ private[otel4s] final class MessagingMetrics[F[_]: MonadCancelThrow] private (
       dimensions: OperationCompletion[A] => MetricDimensions
   ): OperationObserver[F, A] =
     new OperationObserver[F, A] {
-      def start(time: OperationStart): Resource[F, ObservedOperation[F, A]] =
-        Resource.pure(
+      def start(time: OperationStart): F[ObservedOperation[F, A]] =
+        Applicative[F].pure(
           ObservedOperation(
             FunctionK.id[F],
             completion =>

@@ -359,34 +359,25 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
   // SpanFinalizer.Strategy values or change the current KafkaTracer customization contract.
   private def traceObserver(testkit: OtelJavaTestkit[IO], tracer: Tracer[IO]): OperationObserver[IO, Int] =
     new OperationObserver[IO, Int] {
-      def start(time: OperationStart): Resource[IO, ObservedOperation[IO, Int]] =
-        Resource.eval(Ref.of[IO, Boolean](false)).flatMap { ended =>
-          Resource
-            .make(tracer.spanBuilder("process orders").withStartTimestamp(time.epoch).build.startUnmanaged) { span =>
-              ended.getAndSet(true).flatMap(if (_) IO.unit else span.end)
-            }
-            .evalMap { span =>
-              tracer.childScope(span.context)(testkit.contextManager.captureScope).map { restore =>
-                ObservedOperation(
-                  restore,
-                  completion =>
-                    ended.getAndSet(true).flatMap {
-                      case true  => IO.unit
-                      case false =>
-                        val update = completion.outcome match {
-                          case Resource.ExitCase.Succeeded      => IO.unit
-                          case Resource.ExitCase.Errored(error) =>
-                            span.recordException(error) *> span.addAttribute(
-                              Attribute("error.type", OperationOutcome.failureType(error))
-                            ) *> span.setStatus(StatusCode.Error)
-                          case Resource.ExitCase.Canceled =>
-                            span.addAttribute(Attribute("error.type", "canceled")) *> span.setStatus(StatusCode.Error)
-                        }
-                        update.guarantee(span.end(completion.time.end))
-                    }
-                )
+      def start(time: OperationStart): IO[ObservedOperation[IO, Int]] =
+        tracer.spanBuilder("process orders").withStartTimestamp(time.epoch).build.startUnmanaged.flatMap { span =>
+          tracer.childScope(span.context)(testkit.contextManager.captureScope).map { restore =>
+            ObservedOperation(
+              restore,
+              completion => {
+                val update = completion.outcome match {
+                  case Resource.ExitCase.Succeeded      => IO.unit
+                  case Resource.ExitCase.Errored(error) =>
+                    span.recordException(error) *> span.addAttribute(
+                      Attribute("error.type", OperationOutcome.failureType(error))
+                    ) *> span.setStatus(StatusCode.Error)
+                  case Resource.ExitCase.Canceled =>
+                    span.addAttribute(Attribute("error.type", "canceled")) *> span.setStatus(StatusCode.Error)
+                }
+                update.guarantee(span.end(completion.time.end))
               }
-            }
+            )
+          }
         }
     }
 
@@ -489,8 +480,8 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
               .surround(IO.unit)
           }
         contextObserver = new OperationObserver[IO, Int] {
-          def start(time: OperationStart): Resource[IO, ObservedOperation[IO, Int]] =
-            Resource.pure(ObservedOperation(cats.arrow.FunctionK.id[IO], _ => observe("observer")))
+          def start(time: OperationStart): IO[ObservedOperation[IO, Int]] =
+            IO.pure(ObservedOperation(cats.arrow.FunctionK.id[IO], _ => observe("observer")))
         }
         observers = traceObserver(testkit, tracer)
           .followedBy(metrics.observer[Int](KafkaOperation.Process, _ => dimensions))

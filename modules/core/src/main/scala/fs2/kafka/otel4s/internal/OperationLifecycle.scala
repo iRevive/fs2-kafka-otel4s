@@ -22,20 +22,20 @@ import cats.syntax.all._
 
 /** Owns regular and deferred operations without depending on either telemetry signal.
   *
-  * Start time is captured before observer acquisition. Completion freezes the end time, outcome and successful result
-  * before recording either signal, then releases observer resources in the operation scope.
+  * Start time is captured before observer startup. Completion freezes the end time, outcome and successful result
+  * before recording either signal, then completes observers in the operation scope.
   *
   * A deferred operation transfers ownership to its returned effect after successful submission. Each evaluation of that
-  * effect still runs the original acknowledgment; the first terminal outcome alone owns completion and release. An
-  * abandoned acknowledgment deliberately retains ownership: there is no background evaluation or invented outcome.
+  * effect still runs the original acknowledgment; the first terminal outcome alone owns completion. An abandoned
+  * acknowledgment deliberately retains ownership: there is no background evaluation or invented outcome.
   */
 private[otel4s] object OperationLifecycle {
 
   def run[F[_]: Temporal, A](observer: OperationObserver[F, A])(fa: F[A]): F[A] =
     Temporal[F].uncancelable { poll =>
       OperationStart.capture[F].flatMap { start =>
-        observer.start(start).allocatedCase.flatMap { case (observed, release) =>
-          observed.run(poll(fa).guaranteeCase(outcome => finish(start, observed, release, outcome)))
+        observer.start(start).flatMap { observed =>
+          observed.run(poll(fa).guaranteeCase(outcome => finish(start, observed, outcome)))
         }
       }
     }
@@ -44,11 +44,11 @@ private[otel4s] object OperationLifecycle {
     Temporal[F].uncancelable { poll =>
       OperationStart.capture[F].flatMap { start =>
         Ref.of[F, Boolean](false).flatMap { finished =>
-          observer.start(start).allocatedCase.flatMap { case (observed, release) =>
+          observer.start(start).flatMap { observed =>
             def complete(outcome: Outcome[F, Throwable, A]): F[Unit] =
               finished.getAndSet(true).flatMap {
                 case true  => Temporal[F].unit
-                case false => finish(start, observed, release, outcome)
+                case false => finish(start, observed, outcome)
               }
 
             observed.run(
@@ -70,7 +70,6 @@ private[otel4s] object OperationLifecycle {
   private def finish[F[_]: Temporal, A](
       start: OperationStart,
       observed: ObservedOperation[F, A],
-      release: Resource.ExitCase => F[Unit],
       outcome: Outcome[F, Throwable, A]
   ): F[Unit] = {
     val exit = Resource.ExitCase.fromOutcome(outcome)
@@ -78,10 +77,10 @@ private[otel4s] object OperationLifecycle {
       case Outcome.Succeeded(value) => value.map(a => Some(a): Option[A])
       case _                        => Temporal[F].pure(Option.empty[A])
     }
-    (for {
+    for {
       time <- start.finish[F]
       value <- result
       _ <- observed.complete(OperationCompletion(time, exit, value))
-    } yield ()).guarantee(release(exit))
+    } yield ()
   }
 }

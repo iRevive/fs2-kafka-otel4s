@@ -17,7 +17,7 @@
 package fs2.kafka.otel4s.internal
 
 import cats.~>
-import cats.effect.{Resource, Temporal}
+import cats.effect.Temporal
 import cats.syntax.all._
 import fs2.kafka.{ConsumerRecord, ProducerRecords, ProducerResult}
 import fs2.Chunk
@@ -67,8 +67,8 @@ private[otel4s] final class KafkaOperationRunner[F[_]: Temporal](observation: Ka
             result => KafkaRecordMetadata.producerResult(records, result)
           )
           val scoped = prepared.observer.getOrElse(new OperationObserver[F, ProducerResult[K, V]] {
-            def start(time: OperationStart): Resource[F, ObservedOperation[F, ProducerResult[K, V]]] =
-              Resource.pure(ObservedOperation(prepared.scope, _ => Temporal[F].unit))
+            def start(time: OperationStart): F[ObservedOperation[F, ProducerResult[K, V]]] =
+              Temporal[F].pure(ObservedOperation(prepared.scope, _ => Temporal[F].unit))
           })
           val observer = if (observation.enabled(KafkaOperation.Send)) scoped.followedBy(metrics) else scoped
           OperationLifecycle.deferred(observer)(

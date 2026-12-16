@@ -46,8 +46,8 @@ final class TraceOperationSuite extends KafkaTracingTestSupport {
             KafkaTracer.Config.Defaults.spanFinalizationStrategy(outcome) |+| SpanFinalizer.addEvent("completed")
           }
           val slow = new OperationObserver[IO, Int] {
-            def start(time: OperationStart): Resource[IO, ObservedOperation[IO, Int]] =
-              Resource.pure(
+            def start(time: OperationStart): IO[ObservedOperation[IO, Int]] =
+              IO.pure(
                 ObservedOperation(
                   cats.arrow.FunctionK.id[IO],
                   _ => now.set(100.seconds) *> IO(observed.set(300.seconds.toNanos))

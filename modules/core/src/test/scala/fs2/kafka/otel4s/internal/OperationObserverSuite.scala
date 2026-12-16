@@ -18,7 +18,6 @@ package fs2.kafka.otel4s.internal
 
 import cats.arrow.FunctionK
 import cats.effect.{Deferred, IO, Ref, Resource, Temporal}
-import cats.syntax.all._
 import munit.CatsEffectSuite
 
 import scala.concurrent.duration._
@@ -29,8 +28,8 @@ final class OperationObserverSuite extends CatsEffectSuite {
 
   private def observer(complete: OperationCompletion[Int] => IO[Unit]): OperationObserver[IO, Int] =
     new OperationObserver[IO, Int] {
-      def start(time: OperationStart): Resource[IO, ObservedOperation[IO, Int]] =
-        Resource.pure(ObservedOperation(FunctionK.id[IO], complete))
+      def start(time: OperationStart): IO[ObservedOperation[IO, Int]] =
+        IO.pure(ObservedOperation(FunctionK.id[IO], complete))
     }
 
   test("observers share the same frozen interval, independently of wall-clock changes and recording overhead") {
@@ -100,30 +99,6 @@ final class OperationObserverSuite extends CatsEffectSuite {
         values,
         Vector(OperationCompletion(OperationTime(100.seconds, 10.seconds), Resource.ExitCase.Succeeded, Some(1)))
       )
-    }
-  }
-
-  test("observer acquisition unwinds preceding resources without fabricating a completed operation") {
-    val failure = new RuntimeException("observer acquisition")
-    for {
-      events <- Ref.of[IO, Vector[String]](Vector.empty)
-      first = new OperationObserver[IO, Int] {
-        def start(time: OperationStart): Resource[IO, ObservedOperation[IO, Int]] =
-          Resource
-            .make(events.update(_ :+ "acquire"))(_ => events.update(_ :+ "release"))
-            .as(ObservedOperation(FunctionK.id[IO], _ => events.update(_ :+ "complete")))
-      }
-      second = new OperationObserver[IO, Int] {
-        def start(time: OperationStart): Resource[IO, ObservedOperation[IO, Int]] =
-          Resource.eval(IO.raiseError(failure))
-      }
-      result <- OperationLifecycle
-        .run(first.followedBy(second))(events.update(_ :+ "business").as(42))
-        .attempt
-      log <- events.get
-    } yield {
-      assertEquals(result, Left(failure))
-      assertEquals(log, Vector("acquire", "release"))
     }
   }
 

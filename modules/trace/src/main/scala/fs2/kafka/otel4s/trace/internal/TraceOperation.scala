@@ -16,7 +16,7 @@
 
 package fs2.kafka.otel4s.trace.internal
 
-import cats.effect.{Concurrent, Resource}
+import cats.effect.Concurrent
 import cats.effect.syntax.all._
 import cats.syntax.all._
 import fs2.kafka.otel4s.internal._
@@ -35,16 +35,13 @@ private[otel4s] object TraceOperation {
       finalization: SpanFinalizer.Strategy,
       onSuccess: A => Attributes
   ): OperationObserver[F, A] = new OperationObserver[F, A] {
-    def start(time: OperationStart): Resource[F, ObservedOperation[F, A]] =
-      Resource
-        .makeCase(
-          builder
-            .withStartTimestamp(time.epoch)
-            .withFinalizationStrategy(finalization)
-            .build
-            .startUnmanagedHandle
-        )((handle, outcome) => handle.complete(outcome))
-        .evalMap { handle =>
+    def start(time: OperationStart): F[ObservedOperation[F, A]] =
+      builder
+        .withStartTimestamp(time.epoch)
+        .withFinalizationStrategy(finalization)
+        .build
+        .startUnmanagedHandle
+        .flatMap { handle =>
           handle.trace(ContextManager[F].captureScope).map { restore =>
             ObservedOperation[F, A](
               restore,

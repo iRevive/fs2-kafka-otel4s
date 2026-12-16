@@ -19,6 +19,7 @@ package fs2.kafka.otel4s.internal
 import cats.~>
 import cats.effect.kernel.{Clock, Concurrent, Resource}
 import cats.effect.kernel.syntax.all._
+import cats.syntax.all._
 
 import scala.concurrent.duration.FiniteDuration
 
@@ -59,7 +60,7 @@ private[otel4s] object OperationOutcome {
   }
 }
 
-/** Acquired signal state. Resource cleanup must also handle acquisition failure before completion is delivered. */
+/** Signal state whose completion callback owns finalization. */
 private[otel4s] final case class ObservedOperation[F[_], A](
     run: F ~> F,
     complete: OperationCompletion[A] => F[Unit]
@@ -67,17 +68,17 @@ private[otel4s] final case class ObservedOperation[F[_], A](
 
 /** Internal signal protocol. A single lifecycle runner, rather than each observer, executes the business effect. */
 private[otel4s] trait OperationObserver[F[_], A] { self =>
-  def start(time: OperationStart): Resource[F, ObservedOperation[F, A]]
+  def start(time: OperationStart): F[ObservedOperation[F, A]]
 
-  /** Acquire the other observer within this observer's scope. Complete in reverse order so a trace observer can enclose
+  /** Start the other observer within this observer's scope. Complete in reverse order so a trace observer can enclose
     * metric recording (including exemplar capture) before ending its span. Attempt both completions even when one
-    * fails. Resource acquisition/release retain the normal Resource unwinding guarantees.
+    * fails.
     */
   final def followedBy(other: OperationObserver[F, A])(implicit F: Concurrent[F]): OperationObserver[F, A] =
     new OperationObserver[F, A] {
-      def start(time: OperationStart): Resource[F, ObservedOperation[F, A]] =
+      def start(time: OperationStart): F[ObservedOperation[F, A]] =
         self.start(time).flatMap { outer =>
-          other.start(time).mapK(outer.run).map { inner =>
+          outer.run(other.start(time)).map { inner =>
             ObservedOperation(
               outer.run.compose(inner.run),
               completion => inner.complete(completion).guarantee(outer.complete(completion))

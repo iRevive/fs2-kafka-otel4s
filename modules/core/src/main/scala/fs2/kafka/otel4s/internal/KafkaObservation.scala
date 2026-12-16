@@ -18,7 +18,6 @@ package fs2.kafka.otel4s.internal
 
 import cats.Applicative
 import cats.arrow.FunctionK
-import cats.effect.kernel.Resource
 
 private[otel4s] sealed abstract class KafkaOperation
 private[otel4s] object KafkaOperation {
@@ -54,8 +53,8 @@ private[otel4s] object KafkaObservation {
         resultMetadata: A => KafkaOperationMetadata
     ): OperationObserver[F, A] =
       new OperationObserver[F, A] {
-        def start(time: OperationStart): Resource[F, ObservedOperation[F, A]] =
-          Resource.pure(ObservedOperation(FunctionK.id[F], _ => Applicative[F].unit))
+        def start(time: OperationStart): F[ObservedOperation[F, A]] =
+          Applicative[F].pure(ObservedOperation(FunctionK.id[F], _ => Applicative[F].unit))
       }
     def delivered(counts: => Map[KafkaDestination, Long], group: Option[String]): F[Unit] = Applicative[F].unit
   }
