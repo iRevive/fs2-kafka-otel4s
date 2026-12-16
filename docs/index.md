@@ -53,5 +53,6 @@ For a send example, see [Producers](getting-started/producers.md).
 - [Producers](getting-started/producers.md): send records, choose a batch mode, and use transactions.
 - [Interactive producer guide](interactive-guides/producer-tracing.md): compare batch spans and outgoing trace contexts.
 - [Configuration](getting-started/configuration.md): control spans, attributes, message keys, and tracer reuse.
+- [Metrics](getting-started/metrics.md): record messaging metrics and Kafka client metrics, with or without tracing.
 - [Low-level API](reference/low-level-api.md): trace operations in your own Kafka loop.
 - [Producer instrumentation](reference/producer-instrumentation.md): inspect the detailed span and propagation rules.

@@ -57,6 +57,7 @@ lazy val munitDependencies = Def.settings(
 
 lazy val root = tlCrossRootProject.aggregate(
   trace,
+  metrics,
   site,
 )
 
@@ -74,6 +75,31 @@ lazy val trace = project
       "org.typelevel" %% "otel4s-semconv-experimental" % Versions.otel4s % Test,
     ),
     buildInfoPackage := "fs2.kafka.otel4s.trace",
+    buildInfoOptions += sbtbuildinfo.BuildInfoOption.PackagePrivate,
+    buildInfoKeys := Seq[BuildInfoKey](
+      "version" -> version.value
+    )
+  )
+
+lazy val metrics = project
+  .enablePlugins(BuildInfoPlugin)
+  .in(file("modules/metrics"))
+  .dependsOn(trace % "test->test")
+  .settings(munitDependencies)
+  .settings(
+    name := "fs2-kafka-otel4s-metrics",
+    tlMimaPreviousVersions := Set.empty,
+    // Kafka loads metric reporters through the thread context class loader, which sbt reuses across in-process runs.
+    Test / fork := true,
+    libraryDependencies ++= Seq(
+      "org.typelevel" %% "fs2-kafka" % Versions.fs2kafka,
+      "org.typelevel" %% "otel4s-core-metrics" % Versions.otel4s,
+      "org.typelevel" %% "otel4s-semconv" % Versions.otel4s,
+      "org.typelevel" %% "otel4s-oteljava-testkit" % Versions.otel4s % Test,
+      "org.typelevel" %% "otel4s-semconv-experimental" % Versions.otel4s % Test,
+      "org.typelevel" %% "otel4s-semconv-metrics-experimental" % Versions.otel4s % Test,
+    ),
+    buildInfoPackage := "fs2.kafka.otel4s.metrics",
     buildInfoOptions += sbtbuildinfo.BuildInfoOption.PackagePrivate,
     buildInfoKeys := Seq[BuildInfoKey](
       "version" -> version.value
@@ -104,4 +130,4 @@ lazy val site = project
       .site
       .internalJS(laika.ast.Path.Root / "assets" / "producer-spans.js"),
   )
-  .dependsOn(trace)
+  .dependsOn(trace, metrics)
