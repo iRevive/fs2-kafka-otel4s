@@ -98,15 +98,3 @@ private[otel4s] final class KafkaConsumerClient[F[_]: Concurrent, K, V](
       .parJoinUnbounded
 
 }
-
-private[otel4s] object KafkaConsumerOperations {
-  def noop[F[_], K, V]: KafkaConsumerOperations[F, K, V] = new KafkaConsumerOperations[F, K, V] {
-    def process[A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] = fa
-    def processBatch[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = fa
-    def receive[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = fa
-    def commit[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = fa
-    def commitOffsets[A](
-        offsets: Map[org.apache.kafka.common.TopicPartition, org.apache.kafka.clients.consumer.OffsetAndMetadata]
-    )(fa: F[A]): F[A] = fa
-  }
-}
