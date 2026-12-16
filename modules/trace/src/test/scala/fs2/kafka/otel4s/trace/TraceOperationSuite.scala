@@ -24,7 +24,6 @@ import fs2.kafka.otel4s.internal._
 import fs2.kafka.otel4s.trace.internal.TraceOperation
 import org.typelevel.otel4s.{Attribute, Attributes}
 import org.typelevel.otel4s.context.ContextManager
-import org.typelevel.otel4s.trace.Tracer
 import org.typelevel.otel4s.oteljava.testkit.OtelJavaTestkit
 import org.typelevel.otel4s.oteljava.testkit.trace.{EventExpectation, SpanExpectation, TraceForestExpectation}
 
@@ -49,7 +48,6 @@ final class TraceOperationSuite extends KafkaTracingTestSupport {
         for {
           tracer <- kit.tracerProvider.get("test")
           result <- {
-            implicit val t: Tracer[IO] = tracer
             OperationObserver
               .resource(TraceOperation.observer[IO, Unit](tracer.spanBuilder("operation"), strategy(guard)))
               .allocatedCase
@@ -70,7 +68,6 @@ final class TraceOperationSuite extends KafkaTracingTestSupport {
       for {
         tracer <- kit.tracerProvider.get("test")
         _ <- {
-          implicit val t: Tracer[IO] = tracer
           val other = new OperationObserver[IO, Unit] {
             def start(time: OperationStart): Resource[IO, ObservedOperation[IO, Unit]] =
               Resource.eval(IO.raiseError(new RuntimeException("acquisition")))
@@ -94,7 +91,6 @@ final class TraceOperationSuite extends KafkaTracingTestSupport {
       for {
         tracer <- kit.tracerProvider.get("test")
         result <- {
-          implicit val t: Tracer[IO] = tracer
           OperationLifecycle
             .run(
               OperationObserver.resource(
@@ -131,7 +127,6 @@ final class TraceOperationSuite extends KafkaTracingTestSupport {
         }
         tracer <- kit.tracerProvider.get("test")
         result <- {
-          implicit val t: Tracer[IO] = tracer
           val updates: SpanFinalization.Strategy = { case outcome: Resource.ExitCase.Errored =>
             KafkaTracer.Config.Defaults.spanFinalizationStrategy(outcome) |+| SpanFinalization.addEvent("completed")
           }
@@ -201,7 +196,6 @@ final class TraceOperationSuite extends KafkaTracingTestSupport {
         for {
           tracer <- kit.tracerProvider.get("test")
           result <- {
-            implicit val t: Tracer[IO] = tracer
             OperationLifecycle
               .run(
                 OperationObserver.resource(

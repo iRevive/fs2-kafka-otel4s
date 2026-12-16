@@ -50,10 +50,6 @@ sealed trait ProducerSpans[F[_]] {
     * if enabled, baggage, and custom values. This also works when send spans are disabled or acknowledgment runs in
     * another fiber. The caller's context is restored after success, failure, or cancellation. Empty inputs and noop
     * handles skip context capture.
-    *
-    * Repeated or concurrent evaluation of the same acknowledgment runs the underlying effect each time. The first
-    * completion finalizes the send span; each evaluation retains its own result, error, or cancellation. Concurrent
-    * successful evaluations may add result attributes before the span ends.
     */
   def produce[K: KafkaMessageKey, V](records: ProducerRecords[K, V])(
       send: ProducerRecords[K, V] => F[F[ProducerResult[K, V]]]

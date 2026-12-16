@@ -23,15 +23,15 @@ import fs2.kafka.otel4s.internal._
 import fs2.kafka.otel4s.trace.SpanFinalization
 import org.typelevel.otel4s.context.ContextManager
 import org.typelevel.otel4s.Attributes
-import org.typelevel.otel4s.trace.{SpanBuilder, Tracer}
+import org.typelevel.otel4s.trace.{SpanBuilder, SpanFinalizer}
 
 private[otel4s] object TraceOperation {
-  def observer[F[_]: Concurrent: ContextManager: Tracer, A](
+  def observer[F[_]: Concurrent: ContextManager, A](
       builder: SpanBuilder[F],
       finalization: SpanFinalization.Strategy
   ): OperationObserver[F, A] = resultObserver(builder, finalization, (_: A) => Attributes.empty)
 
-  def resultObserver[F[_]: Concurrent: ContextManager: Tracer, A](
+  def resultObserver[F[_]: Concurrent: ContextManager, A](
       builder: SpanBuilder[F],
       finalization: SpanFinalization.Strategy,
       onSuccess: A => Attributes
@@ -39,14 +39,20 @@ private[otel4s] object TraceOperation {
     def start(time: OperationStart): Resource[F, ObservedOperation[F, A]] =
       Resource.eval(Ref.of[F, Boolean](false)).flatMap { ended =>
         Resource
-          .makeCase(builder.withStartTimestamp(time.epoch).build.startUnmanaged) { (span, outcome) =>
+          .makeCase(
+            builder
+              .withStartTimestamp(time.epoch)
+              .withFinalizationStrategy(SpanFinalizer.Strategy.empty)
+              .build
+              .startUnmanagedHandle
+          ) { (handle, outcome) =>
             ended.getAndSet(true).flatMap {
               case true  => Concurrent[F].unit
-              case false => SpanFinalization.run(span, finalization, outcome).guarantee(span.end)
+              case false => SpanFinalization.run(handle.span, finalization, outcome).guarantee(handle.complete(outcome))
             }
           }
-          .evalMap { span =>
-            Tracer[F].childScope(span.context)(ContextManager[F].captureScope).map { restore =>
+          .evalMap { handle =>
+            handle.trace(ContextManager[F].captureScope).map { restore =>
               ObservedOperation[F, A](
                 restore,
                 completion =>
@@ -55,10 +61,10 @@ private[otel4s] object TraceOperation {
                     case false =>
                       Concurrent[F].unit
                         .flatMap { _ =>
-                          completion.result.traverse_(value => span.addAttributes(onSuccess(value))) *>
-                            SpanFinalization.run(span, finalization, completion.outcome)
+                          completion.result.traverse_(value => handle.span.addAttributes(onSuccess(value))) *>
+                            SpanFinalization.run(handle.span, finalization, completion.outcome)
                         }
-                        .guarantee(span.end(completion.time.end))
+                        .guarantee(handle.complete(completion.outcome, completion.time.end))
                   }
               )
             }
