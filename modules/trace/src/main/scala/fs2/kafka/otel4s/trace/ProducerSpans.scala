@@ -49,6 +49,10 @@ sealed trait ProducerSpans[F[_]] {
     * if enabled, baggage, and custom values. This also works when send spans are disabled or acknowledgment runs in
     * another fiber. The caller's context is restored after success, failure, or cancellation. Empty inputs and noop
     * handles skip context capture.
+    *
+    * Repeated or concurrent evaluation of the same acknowledgment runs the underlying effect each time. The first
+    * completion finalizes the send span; each evaluation retains its own result, error, or cancellation. Concurrent
+    * successful evaluations may add result attributes before the span ends.
     */
   def produce[K: KafkaMessageKey, V](records: ProducerRecords[K, V])(
       send: ProducerRecords[K, V] => F[F[ProducerResult[K, V]]]
@@ -78,7 +82,7 @@ private[trace] object ProducerSpans {
 
     private[trace] def injectHeaders[K, V](record: ProducerRecord[K, V]): F[ProducerRecord[K, V]] =
       Tracer[F]
-        .joinOrRoot(record.headers)(Tracer[F].currentSpanContext)
+        .extractSpanContext(record.headers)
         .flatMap {
           // if the record headers already have propagated span details, we don't need to inject anything
           case Some(_) =>
@@ -123,32 +127,26 @@ private[trace] object ProducerSpans {
                 .build
 
               MonadCancelThrow[F].uncancelable { poll =>
-                span.resource.allocatedCase
-                  .flatMap { case (res, release) =>
-                    res
-                      .trace(ContextManager[F].captureScope)
-                      .flatMap { restore =>
-                        poll(restore(producePrepared(prepared)(send)))
-                          .guaranteeCase {
-                            case Outcome.Succeeded(_) => MonadCancelThrow[F].unit
-                            case Outcome.Errored(e)   => restore(release(Resource.ExitCase.Errored(e)))
-                            case Outcome.Canceled()   => restore(release(Resource.ExitCase.Canceled))
-                          }
-                          .map { awaitResult =>
-                            restore(
-                              awaitResult
-                                .flatTap { result =>
-                                  res.span.addAttributes(Semconv.sendResultAttributes(result))
-                                }
-                                .guaranteeCase {
-                                  case Outcome.Succeeded(_) => release(Resource.ExitCase.Succeeded)
-                                  case Outcome.Errored(e)   => release(Resource.ExitCase.Errored(e))
-                                  case Outcome.Canceled()   => release(Resource.ExitCase.Canceled)
-                                }
-                            )
-                          }
+                span.startUnmanagedHandle.flatMap { handle =>
+                  handle
+                    // Capture baggage and custom values with the send span current.
+                    .trace(ContextManager[F].captureScope)
+                    .flatMap { restore =>
+                      poll(restore(producePrepared(prepared)(send))).map { awaitResult =>
+                        // Restore submission context for acknowledgment and its cleanup.
+                        restore(
+                          awaitResult
+                            .flatTap(result => handle.span.addAttributes(Semconv.sendResultAttributes(result)))
+                            .guaranteeCase(outcome => handle.complete(Resource.ExitCase.fromOutcome(outcome)))
+                        )
                       }
-                  }
+                    }
+                    // A successful submission leaves the span open until acknowledgment.
+                    .guaranteeCase {
+                      case Outcome.Succeeded(_) => MonadCancelThrow[F].unit
+                      case outcome              => handle.complete(Resource.ExitCase.fromOutcome(outcome))
+                    }
+                }
               }
             }
           }
@@ -191,7 +189,7 @@ private[trace] object ProducerSpans {
         clientId: Option[String]
     ): F[PreparedRecord[K, V]] =
       Tracer[F]
-        .joinOrRoot(record.headers)(Tracer[F].currentSpanContext)
+        .extractSpanContext(record.headers)
         .flatMap {
           case Some(ctx) =>
             MonadCancelThrow[F].pure(

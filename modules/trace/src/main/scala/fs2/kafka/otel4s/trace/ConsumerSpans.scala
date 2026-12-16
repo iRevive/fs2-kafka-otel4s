@@ -369,7 +369,7 @@ object ConsumerSpans {
     ): F[List[(SpanContext, Attributes)]] =
       records.toList.flatTraverse { record =>
         Tracer[F]
-          .joinOrRoot(record.headers)(Tracer[F].currentSpanContext)
+          .extractSpanContext(record.headers)
           .map(_.tupleRight(Semconv.receiveLinkAttributes(record)).toList)
       }
 
