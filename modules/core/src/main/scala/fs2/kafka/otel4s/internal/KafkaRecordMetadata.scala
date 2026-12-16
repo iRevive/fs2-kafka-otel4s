@@ -29,6 +29,11 @@ private[otel4s] object KafkaRecordMetadata {
     )
   def producer[K, V](records: ProducerRecords[K, V]): KafkaOperationMetadata =
     KafkaOperationMetadata(records.iterator.map(r => KafkaDestination(r.topic, r.partition.map(_.toString))).toSet)
+  def submissions[K, V](records: ProducerRecords[K, V]): Map[KafkaDestination, Long] =
+    records.iterator
+      .map(r => KafkaDestination(r.topic, r.partition.map(_.toString)))
+      .toVector
+      .groupMapReduce(identity)(_ => 1L)(_ + _)
   def producerResult[K, V](records: ProducerRecords[K, V], result: ProducerResult[K, V]): KafkaOperationMetadata =
     if (result.isEmpty) producer(records)
     else

@@ -207,8 +207,8 @@ object KafkaTelemetry {
 }
 
 /** A producer implementing the upstream interface with tracing and metrics sharing one operation owner. Send
-  * spans/histograms finish at the first terminal await; abandoned awaits remain unfinished. These operations do not
-  * automatically count per-record sends because aggregate batch outcomes cannot identify partial attempts.
+  * spans/histograms finish at the first terminal await; abandoned awaits remain unfinished. Enabled sent counts record
+  * successful outer submissions immediately; failed/canceled submissions omit unknown partial sends.
   */
 sealed trait InstrumentedKafkaProducer[F[_], K, V] extends TracedKafkaProducer[F, K, V] {
 
@@ -243,7 +243,7 @@ sealed trait ProducerTelemetry[F[_]] {
       send: ProducerRecords[K, V] => F[F[ProducerResult[K, V]]]
   ): F[F[ProducerResult[K, V]]]
 
-  /** Explicit actual-send hook; aggregate produce calls cannot identify per-record attempts. */
+  /** Additive actual-send hook for separately owned physical sends. Do not recount records observed by [[produce]]. */
   def recordSendAttempt(topic: String, partition: Option[Int], error: Option[Throwable]): F[Unit]
 }
 

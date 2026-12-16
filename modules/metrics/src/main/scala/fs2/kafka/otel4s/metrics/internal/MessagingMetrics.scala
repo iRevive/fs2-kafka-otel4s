@@ -105,6 +105,10 @@ private[otel4s] final class MessagingMetrics[F[_]: MonadCancelThrow] private (
   def sent(dimensions: => MetricDimensions, error: Option[Throwable]): F[Unit] =
     safely(sentMessages.inc(attributes("send", dimensions) ++ error.fold(Attributes.empty)(errorAttributes)))
 
+  /** Successful submission establishes attempts, without waiting for per-record broker outcomes. */
+  def submitted(dimensions: => MetricDimensions, count: Long): F[Unit] =
+    safely(sentMessages.add(count, attributes("send", dimensions)))
+
   // Do not retry: a failed measurement effect may have recorded before failing. Diagnostics cannot replace business
   // outcomes or recursively report through the failing instrument. Factory/acquisition failures remain visible.
   private def safely(fa: => F[Unit]): F[Unit] =

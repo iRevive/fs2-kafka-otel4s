@@ -9,12 +9,13 @@ a separate adapter and are not exported by this module.
 | `messaging.process.duration` | `s` | One explicit record or batch handler invocation |
 | `messaging.client.operation.duration` | `s` | One nonempty logical send or offset commit invocation |
 | `messaging.client.consumed.messages` | `{message}` | Records delivered at an explicit or managed receive boundary |
-| `messaging.client.sent.messages` | `{message}` | Explicit actual per-record send-attempt observation |
+| `messaging.client.sent.messages` | `{message}` | Records in successfully submitted batches; explicit physical-send observations are additive |
 
 Durations use the recommended explicit boundaries: 0.005, 0.01, 0.025, 0.05, 0.075,
 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, and 10 seconds. Trace and metric operation
 observers share an epoch anchor, monotonic elapsed time, and business outcome.
-Recording overhead is excluded from that elapsed time. Events and exceptions retain
+Completion recording overhead is excluded from that elapsed time. Submission counter
+recording happens inside the logical send interval. Events and exceptions retain
 the backend recording timestamp, independently of the frozen operation end. Recording
 an exception does not force its timestamp to match span end. Metrics remain active when
 spans are disabled or unsampled. Error measurements add `error.type`; cancellation
@@ -31,11 +32,30 @@ awaits race for that ownership. An abandoned acknowledgment stays unfinished: no
 background fiber awaits it and no broker callback completion is inferred.
 
 This is a logical application send duration, not a direct measurement of Kafka's
-callback latency. Aggregate batch failure cannot identify partial per-record attempts.
-Consequently the wrappers do not automatically emit `messaging.client.sent.messages`.
-`ProducerMetrics.recordSendAttempt` is an explicit integration hook for a caller that
-owns the actual per-record send/callback boundary. Serialization failures before
-send and merely created records must not call it.
+callback latency.
+
+## Sent-message counts
+
+`produce` automatically increments `messaging.client.sent.messages` after the outer
+submission effect succeeds, before returning its acknowledgment effect. It counts
+the submitted records by input topic and explicit partition, applying the configured
+destination policy. It does not invent broker-assigned partitions or wait for acknowledgment.
+Abandoned, repeated, failed, or canceled acknowledgments do not change this count;
+each successful evaluation of the outer submission counts again. Empty batches emit nothing.
+
+Failed or canceled outer submissions contribute no count, even if some records were
+sent before a serialization error, synchronous send failure, or fail-fast callback
+failure stopped submission. This deliberately undercounts partial submissions.
+Successful submission establishes attempts, not successful delivery. Automatic counts
+carry no `error.type`: later per-record broker outcomes cannot be inferred from an
+aggregate acknowledgment. This is best-effort attempt counting, with incomplete failure
+coverage and error attribution compared with the semantic convention's full contract.
+
+`withoutSends` disables only logical send duration; `withoutSentCounts` disables the
+sent counter. No background acknowledgment is started and no Kafka callback is installed.
+`ProducerMetrics.recordSendAttempt` remains an additive hook for separately owned
+physical send boundaries. Do not call it for records already counted by `produce`.
+Serialization failures before send and merely created records must not call it.
 
 ## Delivery and processing
 
@@ -62,7 +82,7 @@ use acknowledgment metadata when available; failed or canceled sends retain inpu
 metadata without inventing broker-assigned partitions.
 Keys, offsets, client IDs, batch sizes, and arbitrary trace attributes are excluded.
 Applications remain responsible for keeping configured group, endpoint, and destination
-values bounded. Attribute mappings are evaluated at operation completion or delivery/attempt recording.
+values bounded. Attribute mappings are evaluated at operation completion or delivery/submission/attempt recording.
 Keep mapping functions deterministic; disabled metrics do not evaluate their metadata
 or destination mapping.
 

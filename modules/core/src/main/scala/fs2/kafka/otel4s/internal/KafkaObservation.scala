@@ -42,6 +42,7 @@ private[otel4s] trait KafkaObservation[F[_]] {
       resultMetadata: A => KafkaOperationMetadata
   ): OperationObserver[F, A]
   def delivered(counts: => Map[KafkaDestination, Long], group: Option[String]): F[Unit]
+  def submitted(counts: => Map[KafkaDestination, Long]): F[Unit]
 }
 
 private[otel4s] object KafkaObservation {
@@ -57,5 +58,6 @@ private[otel4s] object KafkaObservation {
           Applicative[F].pure(ObservedOperation(FunctionK.id[F], _ => Applicative[F].unit))
       }
     def delivered(counts: => Map[KafkaDestination, Long], group: Option[String]): F[Unit] = Applicative[F].unit
+    def submitted(counts: => Map[KafkaDestination, Long]): F[Unit] = Applicative[F].unit
   }
 }

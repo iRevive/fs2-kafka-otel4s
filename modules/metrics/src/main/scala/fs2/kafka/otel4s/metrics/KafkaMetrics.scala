@@ -29,7 +29,7 @@ import org.typelevel.otel4s.metrics.MeterProvider
 
 /** Metrics-only operation instrumentation. It requires no tracer, context manager, or KafkaMessageKey instance.
   * Handler/commit effects are evaluated once per invocation. Send duration retains fs2-kafka's two-stage await
-  * contract; per-record attempted-send counting requires explicit observation at the actual send boundary.
+  * contract. Sent counts record successful outer submissions; partial failed/canceled submissions are omitted.
   */
 sealed trait KafkaMetrics[F[_]] {
 
@@ -72,6 +72,8 @@ object KafkaMetrics {
     private[otel4s] def serverAddress: Option[String]
     private[otel4s] def serverPort: Option[Int]
     def withoutProcessing: Config
+
+    /** Disables logical send duration recording; sent counts are controlled separately by [[withoutSentCounts]]. */
     def withoutSends: Config
     def withoutCommits: Config
     def withoutDeliveryCounts: Config
@@ -217,6 +219,12 @@ object KafkaMetrics {
         else
           counts.toList.traverse_ { case (destination, count) =>
             metrics.delivered(dimensions(KafkaOperationMetadata(Set(destination), group)), count)
+          }
+      def submitted(counts: => Map[KafkaDestination, Long]): F[Unit] =
+        if (!config.attemptsEnabled) Temporal[F].unit
+        else
+          counts.toList.traverse_ { case (destination, count) =>
+            metrics.submitted(dimensions(KafkaOperationMetadata(Set(destination))), count)
           }
     }
 

@@ -105,6 +105,10 @@ def processWithTelemetry(
 ```
 
 `ProducerTelemetry` exposes `produce` and the explicit `recordSendAttempt` hook.
+`produce` counts records after successful outer submission, without awaiting acknowledgment;
+failed/canceled submissions omit unknown partial sends. The explicit hook is additive,
+so do not use it to recount those records. See [sent-message counts](../reference/metrics.md#sent-message-counts)
+for the counting and error-attribution limitations.
 `ConsumerTelemetry` exposes `process` (plain or committable record), `processBatch`,
 `receive`, `receiveCommittable`, and `commitOffsets`. These primitives instrument the
 supplied effects; they do not automatically send, process, or commit messages. High-level

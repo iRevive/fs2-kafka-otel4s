@@ -22,7 +22,8 @@ import fs2.kafka.otel4s.internal._
 
 /** Producer metric operations without a bound Kafka client. Send duration ends at the first terminal await; evaluating
   * an await again still evaluates the original effect. Abandoned awaits remain unfinished. Empty inputs are passed
-  * through without measurements.
+  * through without measurements. Successful outer submission counts the supplied records immediately, independently of
+  * awaiting. Failed/canceled submissions omit their unknown partial sends; counts carry no broker error outcome.
   */
 sealed trait ProducerMetrics[F[_]] {
   def produce[K, V](records: ProducerRecords[K, V])(
@@ -30,7 +31,8 @@ sealed trait ProducerMetrics[F[_]] {
   ): F[F[ProducerResult[K, V]]]
 
   /** Records one actual per-record send attempt once its callback or synchronous send failure determines the outcome.
-    * Do not infer attempts from input batch sizes or aggregate results, or count serialization failures before send.
+    * This is additive: do not call it for records already counted by [[produce]]. Use it only for separately owned
+    * physical send boundaries, excluding serialization failures before send.
     */
   def recordSendAttempt(topic: String, partition: Option[Int], error: Option[Throwable]): F[Unit]
 }

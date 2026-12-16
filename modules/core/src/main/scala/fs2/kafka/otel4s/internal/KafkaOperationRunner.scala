@@ -58,8 +58,14 @@ private[otel4s] final class KafkaOperationRunner[F[_]: Temporal](observation: Ka
     if (records.isEmpty) submit(records)
     else
       Temporal[F].unit.flatMap(_ => prepare).flatMap { prepared =>
+        // Once submission succeeds, record its count before transferring ownership to the await.
+        // Failed/canceled submissions can have partial sends, whose count is unknown.
+        def submitAndCount(records: ProducerRecords[K, V]): F[F[ProducerResult[K, V]]] =
+          Temporal[F].uncancelable { poll =>
+            poll(submit(records)).flatTap(_ => observation.submitted(KafkaRecordMetadata.submissions(records)))
+          }
         if (prepared.observer.isEmpty && !observation.enabled(KafkaOperation.Send))
-          prepared.scope(prepared.records.flatMap(submit).map(await => prepared.scope(await)))
+          prepared.scope(prepared.records.flatMap(submitAndCount).map(await => prepared.scope(await)))
         else {
           lazy val metrics = observation.observer[ProducerResult[K, V]](
             KafkaOperation.Send,
@@ -72,7 +78,7 @@ private[otel4s] final class KafkaOperationRunner[F[_]: Temporal](observation: Ka
           })
           val observer = if (observation.enabled(KafkaOperation.Send)) scoped.followedBy(metrics) else scoped
           OperationLifecycle.deferred(observer)(
-            prepared.records.flatMap(submit)
+            prepared.records.flatMap(submitAndCount)
           )
         }
       }

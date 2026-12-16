@@ -143,8 +143,10 @@ Use the low-level handles for application-owned effects and the client bindings 
 managed stream/transaction orchestration. Combined operations share one lifecycle;
 calling separate trace and metric wrappers around the same effect does not establish
 that shared ownership. Each explicit receive invocation represents another delivery.
-Actual per-record send counts require the low-level producer's `recordSendAttempt`
-hook at the physical send/callback boundary, not a call for every input record.
+Producer operations count records after successful outer submission without awaiting
+acknowledgment. Failed/canceled submissions omit their unknown partial sends, and
+automatic counts have no per-record broker error attribution. `recordSendAttempt`
+is additive and must not recount records already observed by `produce`.
 
 See [tracing and metrics together](../getting-started/telemetry.md) for compiled examples
 and [metric semantics](metrics.md) for the observation boundaries.

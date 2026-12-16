@@ -70,7 +70,10 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
                   .histogram("messaging.client.operation.duration")
                   .exactlyPoints(
                     PointExpectation.histogram.count(if (tracing) 2 else 1)
-                  )
+                  ),
+                MetricExpectation
+                  .sum[Long]("messaging.client.sent.messages")
+                  .exactlyPoints(PointExpectation.numeric(if (tracing) 2L else 1L))
               )
             ),
             Right(())
@@ -282,7 +285,25 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
                     )
                 )
               else Nil
-            MetricExpectations.checkAll(measurements, expected) match {
+            val sent =
+              if (metrics)
+                List(
+                  MetricExpectation
+                    .sum[Long]("messaging.client.sent.messages")
+                    .exactlyPoints(
+                      PointExpectation
+                        .numeric(1L)
+                        .attributesExact(
+                          Attributes(
+                            Attribute("messaging.system.name", "kafka"),
+                            Attribute("messaging.operation.name", "send"),
+                            Attribute("messaging.destination.name", "orders")
+                          )
+                        )
+                    )
+                )
+              else Nil
+            MetricExpectations.checkAll(measurements, expected ++ sent) match {
               case Right(_)     => ()
               case Left(errors) => fail(MetricExpectations.format(errors))
             }
@@ -401,7 +422,7 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
       implicit val mp: MeterProvider[IO] = kit.meterProvider
       for {
         errors <- Ref.of[IO, Int](0)
-        config = KafkaMetrics.Config.default.withoutSends
+        config = KafkaMetrics.Config.default.withoutSends.withoutSentCounts
           .withDestinationMapping(_ => throw new IllegalStateException("disabled mapper"))
         metrics <- KafkaMetrics.create[IO](config, _ => errors.update(_ + 1))
         producer <- StubKafkaProducer.recorder[String, String]()

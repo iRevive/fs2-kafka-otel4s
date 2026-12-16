@@ -180,7 +180,7 @@ final class KafkaMetricsClientSuite extends CatsEffectSuite {
         assertEquals(completed, 1)
         assertEquals(delivered, 42)
         assertEquals(processed, Left(businessError))
-        assertEquals(reported, List.fill(5)(mappingError))
+        assertEquals(reported, List.fill(6)(mappingError))
         MetricExpectations.checkAll(data, Nil) match {
           case Right(_)     => ()
           case Left(errors) => fail(MetricExpectations.format(errors))
@@ -258,7 +258,7 @@ final class KafkaMetricsClientSuite extends CatsEffectSuite {
     }
   }
 
-  test("low-level producer records only explicit actual send attempts") {
+  test("low-level producer counts successful submissions automatically") {
     OtelJavaTestkit.inMemory[IO]().use { kit =>
       implicit val mp: MeterProvider[IO] = kit.meterProvider
       for {
@@ -268,7 +268,6 @@ final class KafkaMetricsClientSuite extends CatsEffectSuite {
         _ <- operations
           .produce(ProducerRecords.one(ProducerRecord("orders", new OpaqueKey("one"), "value")))(raw.produce)
           .flatten
-        _ <- operations.recordSendAttempt("orders", Some(0), None)
         data <- kit.collectMetrics
       } yield MetricExpectations.checkAll(
         data,
