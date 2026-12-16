@@ -135,6 +135,7 @@ lazy val metrics = project
     libraryDependencies ++= Seq(
       "org.typelevel" %% "otel4s-core-metrics" % Versions.otel4s,
       "org.typelevel" %% "otel4s-oteljava-testkit" % Versions.otel4s % Test,
+      "org.typelevel" %% "otel4s-semconv-metrics-experimental" % Versions.otel4s % Test,
     ),
   )
   .dependsOn(core % "compile->compile;test->test", trace % "test->test")
