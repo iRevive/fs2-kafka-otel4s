@@ -61,10 +61,8 @@ final class TraceOperationSuite extends KafkaTracingTestSupport {
           }
           OperationLifecycle
             .run(
-              OperationObserver.resource(
-                TraceOperation.observer[IO, Int](tracer.spanBuilder("operation"), updates).followedBy(slow)
-              )(implicitly, clock)
-            )(now.set(12.seconds) *> IO.raiseError[Int](failure))
+              TraceOperation.observer[IO, Int](tracer.spanBuilder("operation"), updates).followedBy(slow)
+            )(now.set(12.seconds) *> IO.raiseError[Int](failure))(implicitly, clock)
             .attempt
         }
         spans <- kit.finishedSpans
@@ -118,11 +116,9 @@ final class TraceOperationSuite extends KafkaTracingTestSupport {
           result <- {
             OperationLifecycle
               .run(
-                OperationObserver.resource(
-                  TraceOperation.observer[IO, Int](
-                    tracer.spanBuilder("operation"),
-                    KafkaTracer.Config.Defaults.spanFinalizationStrategy
-                  )
+                TraceOperation.observer[IO, Int](
+                  tracer.spanBuilder("operation"),
+                  KafkaTracer.Config.Defaults.spanFinalizationStrategy
                 )
               )(IO.raiseError[Int](error))
               .attempt

@@ -44,9 +44,9 @@ final class OperationObserverSuite extends CatsEffectSuite {
       completed <- Ref.of[IO, Vector[OperationCompletion[Int]]](Vector.empty)
       outer = observer(value => completed.update(_ :+ value))
       inner = observer(value => completed.update(_ :+ value) *> state.set((1.second, 50.seconds)))
-      result <- OperationLifecycle.run(OperationObserver.resource(outer.followedBy(inner))(implicitly, c))(
+      result <- OperationLifecycle.run(outer.followedBy(inner))(
         state.set((500.seconds, 12.seconds)).as(42)
-      )
+      )(implicitly, c)
       values <- completed.get
     } yield {
       val expected = OperationCompletion(OperationTime(100.seconds, 2.seconds), Resource.ExitCase.Succeeded, Some(42))
@@ -68,7 +68,7 @@ final class OperationObserverSuite extends CatsEffectSuite {
           if (outcome == "failure") IO.raiseError[Int](failure) else IO.never[Int]
         )
         fiber <- OperationLifecycle
-          .run(OperationObserver.resource(observer(value => completed.update(_ :+ value)))(implicitly, c))(work)
+          .run(observer(value => completed.update(_ :+ value)))(work)(implicitly, c)
           .attempt
           .start
         _ <- started.get
@@ -88,11 +88,9 @@ final class OperationObserverSuite extends CatsEffectSuite {
       c = clock(state)
       completed <- Ref.of[IO, Vector[OperationCompletion[Int]]](Vector.empty)
       calls <- Ref.of[IO, Int](0)
-      await <- OperationLifecycle.deferred(
-        OperationObserver.resource(observer(value => completed.update(_ :+ value)))(implicitly, c)
-      )(
+      await <- OperationLifecycle.deferred(observer(value => completed.update(_ :+ value)))(
         state.set((500.seconds, 11.seconds)).as(calls.updateAndGet(_ + 1))
-      )
+      )(implicitly, c)
       before <- completed.get
       _ <- state.set((1.second, 20.seconds))
       first <- await
@@ -124,7 +122,7 @@ final class OperationObserverSuite extends CatsEffectSuite {
           Resource.eval(IO.raiseError(failure))
       }
       result <- OperationLifecycle
-        .run(OperationObserver.resource(first.followedBy(second)))(events.update(_ :+ "business").as(42))
+        .run(first.followedBy(second))(events.update(_ :+ "business").as(42))
         .attempt
       log <- events.get
     } yield {
@@ -139,7 +137,7 @@ final class OperationObserverSuite extends CatsEffectSuite {
       events <- Ref.of[IO, Vector[String]](Vector.empty)
       first = observer(_ => events.update(_ :+ "outer"))
       second = observer(_ => events.update(_ :+ "inner") *> IO.raiseError(failure))
-      result <- OperationLifecycle.run(OperationObserver.resource(first.followedBy(second)))(IO.pure(42)).attempt
+      result <- OperationLifecycle.run(first.followedBy(second))(IO.pure(42)).attempt
       log <- events.get
     } yield {
       assertEquals(result, Left(failure))

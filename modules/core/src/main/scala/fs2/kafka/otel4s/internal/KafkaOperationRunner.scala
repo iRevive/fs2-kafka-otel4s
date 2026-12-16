@@ -45,7 +45,7 @@ private[otel4s] final class KafkaOperationRunner[F[_]: Concurrent: Clock](observ
           case Some(value)                                    => value.followedBy(metrics)
           case None                                           => metrics
         }
-        OperationLifecycle.run(OperationObserver.resource(observer))(fa)
+        OperationLifecycle.run(observer)(fa)
       }
     }
 
@@ -71,7 +71,7 @@ private[otel4s] final class KafkaOperationRunner[F[_]: Concurrent: Clock](observ
               Resource.pure(ObservedOperation(prepared.scope, _ => Concurrent[F].unit))
           })
           val observer = if (observation.enabled(KafkaOperation.Send)) scoped.followedBy(metrics) else scoped
-          OperationLifecycle.deferred(OperationObserver.resource(observer))(
+          OperationLifecycle.deferred(observer)(
             prepared.records.flatMap(submit)
           )
         }

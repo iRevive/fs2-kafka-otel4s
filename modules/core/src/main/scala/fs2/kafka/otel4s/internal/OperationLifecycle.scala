@@ -16,68 +16,72 @@
 
 package fs2.kafka.otel4s.internal
 
-import cats.~>
-import cats.effect.kernel.{Concurrent, Outcome, Ref, Resource}
+import cats.effect.kernel.{Clock, Concurrent, Outcome, Ref, Resource}
 import cats.effect.kernel.syntax.all._
 import cats.syntax.all._
 
-/** An operation's execution scope and successful-result annotation. Resource release owns finalization.
-  *
-  * The scope must restore the caller's context on every exit. It is also applied to annotation and resource release. No
-  * signal implementation may evaluate the business effect itself.
-  */
-private[otel4s] final case class OperationScope[F[_], A](run: F ~> F, onSuccess: A => F[Unit])
-
 /** Owns regular and deferred operations without depending on either telemetry signal.
   *
+  * Start time is captured before observer acquisition. Completion freezes the end time, outcome and successful result
+  * before recording either signal, then releases observer resources in the operation scope.
+  *
   * A deferred operation transfers ownership to its returned effect after successful submission. Each evaluation of that
-  * effect still runs the original acknowledgment; the first terminal outcome alone owns annotation and release. An
+  * effect still runs the original acknowledgment; the first terminal outcome alone owns completion and release. An
   * abandoned acknowledgment deliberately retains ownership: there is no background evaluation or invented outcome.
   */
 private[otel4s] object OperationLifecycle {
 
-  def run[F[_]: Concurrent, A](resource: Resource[F, OperationScope[F, A]])(fa: => F[A]): F[A] =
+  def run[F[_]: Concurrent: Clock, A](observer: OperationObserver[F, A])(fa: F[A]): F[A] =
     Concurrent[F].uncancelable { poll =>
-      resource.allocatedCase.flatMap { case (scope, release) =>
-        scope.run(poll(Concurrent[F].unit.flatMap(_ => fa)).guaranteeCase(outcome => finish(scope, release, outcome)))
-      }
-    }
-
-  def deferred[F[_]: Concurrent, A](resource: Resource[F, OperationScope[F, A]])(submit: => F[F[A]]): F[F[A]] =
-    Concurrent[F].uncancelable { poll =>
-      Ref.of[F, Boolean](false).flatMap { finished =>
-        resource.allocatedCase.flatMap { case (scope, release) =>
-          def complete(outcome: Outcome[F, Throwable, A]): F[Unit] =
-            finished.getAndSet(true).flatMap {
-              case true  => Concurrent[F].unit
-              case false => finish(scope, release, outcome)
-            }
-
-          scope.run(
-            poll(Concurrent[F].unit.flatMap(_ => submit))
-              .guaranteeCase {
-                case Outcome.Succeeded(_) => Concurrent[F].unit
-                case Outcome.Errored(e)   => complete(Outcome.Errored(e))
-                case Outcome.Canceled()   => complete(Outcome.Canceled())
-              }
-              .map { await =>
-                scope.run(await.guaranteeCase(complete))
-              }
-          )
+      OperationStart.capture[F].flatMap { start =>
+        observer.start(start).allocatedCase.flatMap { case (observed, release) =>
+          observed.run(poll(fa).guaranteeCase(outcome => finish(start, observed, release, outcome)))
         }
       }
     }
 
-  private def finish[F[_]: Concurrent, A](
-      scope: OperationScope[F, A],
-      release: Resource.ExitCase => F[Unit],
-      outcome: Outcome[F, Throwable, A]
-  ): F[Unit] =
-    outcome match {
-      case Outcome.Succeeded(result) =>
-        result.flatMap(scope.onSuccess).guarantee(release(Resource.ExitCase.Succeeded))
-      case Outcome.Errored(e) => release(Resource.ExitCase.Errored(e))
-      case Outcome.Canceled() => release(Resource.ExitCase.Canceled)
+  def deferred[F[_]: Concurrent: Clock, A](observer: OperationObserver[F, A])(submit: F[F[A]]): F[F[A]] =
+    Concurrent[F].uncancelable { poll =>
+      OperationStart.capture[F].flatMap { start =>
+        Ref.of[F, Boolean](false).flatMap { finished =>
+          observer.start(start).allocatedCase.flatMap { case (observed, release) =>
+            def complete(outcome: Outcome[F, Throwable, A]): F[Unit] =
+              finished.getAndSet(true).flatMap {
+                case true  => Concurrent[F].unit
+                case false => finish(start, observed, release, outcome)
+              }
+
+            observed.run(
+              poll(submit)
+                .guaranteeCase {
+                  case Outcome.Succeeded(_) => Concurrent[F].unit
+                  case Outcome.Errored(e)   => complete(Outcome.Errored(e))
+                  case Outcome.Canceled()   => complete(Outcome.Canceled())
+                }
+                .map { await =>
+                  observed.run(await.guaranteeCase(complete))
+                }
+            )
+          }
+        }
+      }
     }
 
+  private def finish[F[_]: Concurrent: Clock, A](
+      start: OperationStart,
+      observed: ObservedOperation[F, A],
+      release: Resource.ExitCase => F[Unit],
+      outcome: Outcome[F, Throwable, A]
+  ): F[Unit] = {
+    val exit = Resource.ExitCase.fromOutcome(outcome)
+    val result = outcome match {
+      case Outcome.Succeeded(value) => value.map(a => Some(a): Option[A])
+      case _                        => Concurrent[F].pure(Option.empty[A])
+    }
+    (for {
+      time <- start.finish[F]
+      value <- result
+      _ <- observed.complete(OperationCompletion(time, exit, value))
+    } yield ()).guarantee(release(exit))
+  }
 }

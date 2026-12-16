@@ -17,9 +17,8 @@
 package fs2.kafka.otel4s.internal
 
 import cats.~>
-import cats.effect.kernel.{Clock, Concurrent, Ref, Resource}
+import cats.effect.kernel.{Clock, Concurrent, Resource}
 import cats.effect.kernel.syntax.all._
-import cats.syntax.all._
 
 import scala.concurrent.duration.FiniteDuration
 
@@ -85,30 +84,5 @@ private[otel4s] trait OperationObserver[F[_], A] { self =>
             )
           }
         }
-    }
-}
-
-private[otel4s] object OperationObserver {
-
-  /** Adapt timed observers to the same regular/deferred ownership machinery used by tracing. The successful-result
-    * callback only stores the value; all signal annotation and recording happen after the shared end is captured. Each
-    * resource allocation gets its own timestamps and successful-result slot. Deferred completion remains governed by
-    * OperationLifecycle's atomic terminal claim, with no background acknowledgment evaluation.
-    */
-  def resource[F[_]: Concurrent: Clock, A](observer: OperationObserver[F, A]): Resource[F, OperationScope[F, A]] =
-    Resource.eval(OperationStart.capture[F]).flatMap { start =>
-      observer.start(start).flatMap { observed =>
-        Resource
-          .makeCase(Ref.of[F, Option[A]](None)) { (result, outcome) =>
-            for {
-              time <- start.finish[F]
-              value <- result.get
-              _ <- observed.complete(OperationCompletion(time, outcome, value))
-            } yield ()
-          }
-          .map { result =>
-            OperationScope(observed.run, value => result.set(Some(value)))
-          }
-      }
     }
 }

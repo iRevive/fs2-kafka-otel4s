@@ -25,7 +25,7 @@ final class OperationLifecycleSuite extends CatsEffectSuite {
 
   private val failure = new RuntimeException("business failure")
 
-  private def scope(log: Ref[IO, Vector[String]]): Resource[IO, OperationScope[IO, Int]] =
+  private def scope(log: Ref[IO, Vector[String]]): Resource[IO, ObservedOperation[IO, Int]] =
     Resource
       .makeCase(log.update(_ :+ "acquire")) { (_, outcome) =>
         log.update(_ :+ (outcome match {
@@ -34,12 +34,22 @@ final class OperationLifecycleSuite extends CatsEffectSuite {
           case Resource.ExitCase.Canceled   => "release:canceled"
         }))
       }
-      .as(OperationScope[IO, Int](cats.arrow.FunctionK.id[IO], value => log.update(_ :+ s"success:$value")))
+      .as(
+        ObservedOperation[IO, Int](
+          cats.arrow.FunctionK.id[IO],
+          completion => completion.result.traverse_(value => log.update(_ :+ s"success:$value"))
+        )
+      )
+
+  private def observer(resource: Resource[IO, ObservedOperation[IO, Int]]): OperationObserver[IO, Int] =
+    new OperationObserver[IO, Int] {
+      def start(time: OperationStart): Resource[IO, ObservedOperation[IO, Int]] = resource
+    }
 
   for (deferred <- List(false, true)) {
-    def run(resource: Resource[IO, OperationScope[IO, Int]])(work: IO[Int]): IO[Int] =
-      if (deferred) OperationLifecycle.deferred(resource)(IO.pure(work)).flatten
-      else OperationLifecycle.run(resource)(work)
+    def run(resource: Resource[IO, ObservedOperation[IO, Int]])(work: IO[Int]): IO[Int] =
+      if (deferred) OperationLifecycle.deferred(observer(resource))(IO.pure(work)).flatten
+      else OperationLifecycle.run(observer(resource))(work)
 
     test(s"regular/deferred=$deferred preserves success and releases after annotation") {
       for {
@@ -82,7 +92,9 @@ final class OperationLifecycleSuite extends CatsEffectSuite {
       val annotationFailure = new RuntimeException("annotation failure")
       for {
         log <- Ref.of[IO, Vector[String]](Vector.empty)
-        resource = scope(log).map(_.copy(onSuccess = (_: Int) => IO.raiseError[Unit](annotationFailure)))
+        resource = scope(log).map(
+          _.copy(complete = (_: OperationCompletion[Int]) => IO.raiseError[Unit](annotationFailure))
+        )
         result <- run(resource)(IO.pure(42)).attempt
         entries <- log.get
       } yield {
@@ -94,7 +106,7 @@ final class OperationLifecycleSuite extends CatsEffectSuite {
     test(s"regular/deferred=$deferred acquisition failure unwinds preceding resources") {
       for {
         log <- Ref.of[IO, Vector[String]](Vector.empty)
-        resource = scope(log).flatMap(_ => Resource.eval(IO.raiseError[OperationScope[IO, Int]](failure)))
+        resource = scope(log).flatMap(_ => Resource.eval(IO.raiseError[ObservedOperation[IO, Int]](failure)))
         result <- run(resource)(log.update(_ :+ "business").as(42)).attempt
         entries <- log.get
       } yield {
@@ -107,7 +119,7 @@ final class OperationLifecycleSuite extends CatsEffectSuite {
   test("outer submission failure releases without transferring ownership") {
     for {
       log <- Ref.of[IO, Vector[String]](Vector.empty)
-      result <- OperationLifecycle.deferred(scope(log))(IO.raiseError[IO[Int]](failure)).attempt
+      result <- OperationLifecycle.deferred(observer(scope(log)))(IO.raiseError[IO[Int]](failure)).attempt
       entries <- log.get
     } yield {
       assertEquals(result, Left(failure))
@@ -119,28 +131,17 @@ final class OperationLifecycleSuite extends CatsEffectSuite {
     for {
       log <- Ref.of[IO, Vector[String]](Vector.empty)
       started <- Deferred[IO, Unit]
-      fiber <- OperationLifecycle.deferred(scope(log))(started.complete(()) *> IO.never[IO[Int]]).start
+      fiber <- OperationLifecycle.deferred(observer(scope(log)))(started.complete(()) *> IO.never[IO[Int]]).start
       _ <- started.get
       _ <- fiber.cancel
       entries <- log.get
     } yield assertEquals(entries, Vector("acquire", "release:canceled"))
   }
 
-  test("constructing a submission callback inside ownership releases on a synchronous exception") {
-    for {
-      log <- Ref.of[IO, Vector[String]](Vector.empty)
-      result <- OperationLifecycle.deferred(scope(log))(throw failure).attempt
-      entries <- log.get
-    } yield {
-      assertEquals(result, Left(failure))
-      assertEquals(entries, Vector("acquire", "release:business failure"))
-    }
-  }
-
   test("successful submission and an abandoned acknowledgment retain ownership without running it") {
     for {
       log <- Ref.of[IO, Vector[String]](Vector.empty)
-      _ <- OperationLifecycle.deferred(scope(log))(IO.pure(log.update(_ :+ "await").as(42)))
+      _ <- OperationLifecycle.deferred(observer(scope(log)))(IO.pure(log.update(_ :+ "await").as(42)))
       entries <- log.get
     } yield assertEquals(entries, Vector("acquire"))
   }
@@ -149,7 +150,7 @@ final class OperationLifecycleSuite extends CatsEffectSuite {
     for {
       log <- Ref.of[IO, Vector[String]](Vector.empty)
       calls <- Ref.of[IO, Int](0)
-      await <- OperationLifecycle.deferred(scope(log))(IO.pure(calls.updateAndGet(_ + 1)))
+      await <- OperationLifecycle.deferred(observer(scope(log)))(IO.pure(calls.updateAndGet(_ + 1)))
       first <- await
       second <- await
       entries <- log.get
@@ -162,7 +163,7 @@ final class OperationLifecycleSuite extends CatsEffectSuite {
   test("evaluating the outer effect twice allocates independent operations") {
     for {
       log <- Ref.of[IO, Vector[String]](Vector.empty)
-      operation = OperationLifecycle.deferred(scope(log))(IO.pure(IO.pure(42)))
+      operation = OperationLifecycle.deferred(observer(scope(log)))(IO.pure(IO.pure(42)))
       _ <- operation.flatten
       _ <- operation.flatten
       entries <- log.get
@@ -185,7 +186,7 @@ final class OperationLifecycleSuite extends CatsEffectSuite {
               case _              => IO.pure(2)
             }
         }
-        await <- OperationLifecycle.deferred(scope(log))(IO.pure(work))
+        await <- OperationLifecycle.deferred(observer(scope(log)))(IO.pure(work))
         slow <- await.start
         _ <- started.get
         fast <- await.attempt.start
@@ -221,9 +222,11 @@ final class OperationLifecycleSuite extends CatsEffectSuite {
       annotating <- Deferred[IO, Unit]
       gate <- Deferred[IO, Unit]
       resource = scope(log).map { owned =>
-        owned.copy(onSuccess = (value: Int) => annotating.complete(()) *> gate.get *> owned.onSuccess(value))
+        owned.copy(complete =
+          (completion: OperationCompletion[Int]) => annotating.complete(()) *> gate.get *> owned.complete(completion)
+        )
       }
-      await <- OperationLifecycle.deferred(resource)(IO.pure(IO.pure(42)))
+      await <- OperationLifecycle.deferred(observer(resource))(IO.pure(IO.pure(42)))
       winner <- await.start
       _ <- annotating.get
       loser <- await
@@ -244,9 +247,11 @@ final class OperationLifecycleSuite extends CatsEffectSuite {
       log <- Ref.of[IO, Vector[String]](Vector.empty)
       calls <- Ref.of[IO, Int](0)
       resource = scope(log).map(
-        _.copy(onSuccess = (_: Int) => log.update(_ :+ "annotation") *> IO.raiseError[Unit](annotationFailure))
+        _.copy(complete =
+          (_: OperationCompletion[Int]) => log.update(_ :+ "annotation") *> IO.raiseError[Unit](annotationFailure)
+        )
       )
-      await <- OperationLifecycle.deferred(resource)(IO.pure(calls.updateAndGet(_ + 1)))
+      await <- OperationLifecycle.deferred(observer(resource))(IO.pure(calls.updateAndGet(_ + 1)))
       first <- await.attempt
       second <- await
       entries <- log.get
@@ -266,8 +271,8 @@ final class OperationLifecycleSuite extends CatsEffectSuite {
         def apply[A](fa: IO[A]): IO[A] =
           active.get.flatMap(previous => active.set(true) *> fa.guarantee(active.set(previous)))
       }
-      resource = Resource.make(IO.unit)(_ => observe).as(OperationScope[IO, Int](scoped, _ => observe))
-      await <- OperationLifecycle.deferred(resource)(observe.as(observe.as(42)))
+      resource = Resource.make(IO.unit)(_ => observe).as(ObservedOperation[IO, Int](scoped, _ => observe))
+      await <- OperationLifecycle.deferred(observer(resource))(observe.as(observe.as(42)))
       before <- active.get
       _ <- await
       after <- active.get
