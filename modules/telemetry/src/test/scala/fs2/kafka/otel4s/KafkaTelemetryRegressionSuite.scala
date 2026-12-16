@@ -112,7 +112,10 @@ final class KafkaTelemetryRegressionSuite extends KafkaTracingTestSupport {
       implicit val mp: MeterProvider[IO] = kit.meterProvider
       for {
         metrics <- KafkaMetrics
-          .create[IO](KafkaMetrics.Config.default.withDestinationNames(Set("orders")), IO.raiseError[Unit](_))
+          .create[IO](
+            KafkaMetrics.Config.default.withDestinationNames(Set("orders")).withPartitionIds(true),
+            IO.raiseError[Unit](_)
+          )
         producer = StubKafkaProducer.metadataOnly[String, String]()
         await <- metrics.producerMetrics.produce(ProducerRecords.one(ProducerRecord("orders", "key", "value")))(
           producer.produce

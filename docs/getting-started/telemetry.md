@@ -19,6 +19,9 @@ import org.typelevel.otel4s.trace.TracerProvider
 val metricsConfig = KafkaMetrics.Config.default
   .withDestinationNames(Set("orders"))
 
+// Optional partition detail; topic names alone do not enable it.
+val partitionMetricsConfig = metricsConfig.withPartitionIds(true)
+
 val telemetryConfig = KafkaTelemetry.Config.default
   .withMetrics(metricsConfig)
   .withServerAddress("kafka.internal", Some(9092))

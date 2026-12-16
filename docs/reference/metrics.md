@@ -75,9 +75,13 @@ Consumer group and explicitly configured server endpoint may be included.
 Concrete destination names are omitted by default. Opt into bounded topic names with
 `withDestinationNames`, or use `withDestinationMapping` to return a
 `KafkaMetrics.Destination.Template`. A template suppresses concrete destination and
-partition dimensions. Multi-topic operations retain a template only when every topic
-maps to the same template; they omit concrete destination and partition. A single
-known partition is retained only with a concrete destination name. Successful sends
+partition dimensions. Partition IDs are omitted by default, independently of topic
+names. Enable them with `withPartitionIds(true)`, or disable them again with
+`withPartitionIds(false)`. Even when enabled, a partition ID requires a concrete
+destination name and a uniquely known partition. This policy applies to all metric
+instruments and does not change tracing attributes.
+Multi-topic operations retain a template only when every topic maps to the same
+template; they omit concrete destination and partition. Send duration measurements
 use acknowledgment metadata when available; failed or canceled sends retain input
 metadata without inventing broker-assigned partitions.
 Keys, offsets, client IDs, batch sizes, and arbitrary trace attributes are excluded.

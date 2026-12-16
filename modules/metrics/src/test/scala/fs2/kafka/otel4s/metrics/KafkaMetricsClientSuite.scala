@@ -31,6 +31,98 @@ final class KafkaMetricsClientSuite extends CatsEffectSuite {
   final class OpaqueKey(val value: String)
   final class ReboundKey(val value: Int)
 
+  private val named = KafkaMetrics.Config.default.withDestinationNames(Set("orders"))
+  private val destination = Attributes(Attribute("messaging.destination.name", "orders"))
+  for (
+    (label, config, dimensions) <- List(
+      ("default", named, destination),
+      ("enabled", named.withPartitionIds(true), destination + Attribute("messaging.destination.partition.id", "0")),
+      ("disabled again", named.withPartitionIds(true).withPartitionIds(false), destination),
+      (
+        "template",
+        KafkaMetrics.Config.default
+          .withPartitionIds(true)
+          .withDestinationMapping(_ => Some(KafkaMetrics.Destination.Template("orders-{tenant}"))),
+        Attributes(Attribute("messaging.destination.template", "orders-{tenant}"))
+      ),
+      ("unnamed", KafkaMetrics.Config.default.withPartitionIds(true), Attributes.empty)
+    )
+  ) {
+    test(s"partition policy applies to all metric instruments: $label") {
+      OtelJavaTestkit.inMemory[IO]().use { kit =>
+        implicit val mp: MeterProvider[IO] = kit.meterProvider
+        for {
+          metrics <- KafkaMetrics.create[IO](config, IO.raiseError[Unit](_))
+          raw <- StubKafkaProducer.recorder[String, String]()
+          _ <- metrics
+            .producer(raw)
+            .produce(
+              ProducerRecords.one(ProducerRecord("orders", "key", "value").withPartition(0))
+            )
+            .flatten
+          consumer = metrics.consumerMetrics(None)
+          record = ConsumerRecord("orders", 0, 1L, "key", "value")
+          _ <- consumer.receive(fs2.Chunk.singleton(record))(IO.unit)
+          _ <- consumer.process(record)(IO.unit)
+          _ <- consumer.commitOffsets(
+            Map(
+              new org.apache.kafka.common.TopicPartition("orders", 0) ->
+                new org.apache.kafka.clients.consumer.OffsetAndMetadata(2L)
+            )
+          )(IO.unit)
+          data <- kit.collectMetrics
+        } yield {
+          val base = dimensions + Attribute("messaging.system.name", "kafka")
+          MetricExpectations.checkAll(
+            data,
+            List(
+              MetricExpectation
+                .histogram("messaging.client.operation.duration")
+                .exactlyPoints(
+                  PointExpectation.histogram
+                    .count(1)
+                    .attributesExact(
+                      base ++ Attributes(
+                        Attribute("messaging.operation.name", "send"),
+                        Attribute("messaging.operation.type", "send")
+                      )
+                    ),
+                  PointExpectation.histogram
+                    .count(1)
+                    .attributesExact(
+                      base ++ Attributes(
+                        Attribute("messaging.operation.name", "commit"),
+                        Attribute("messaging.operation.type", "settle")
+                      )
+                    )
+                ),
+              MetricExpectation
+                .histogram("messaging.process.duration")
+                .exactlyPoints(
+                  PointExpectation.histogram
+                    .count(1)
+                    .attributesExact(base + Attribute("messaging.operation.name", "process"))
+                ),
+              MetricExpectation
+                .sum[Long]("messaging.client.sent.messages")
+                .exactlyPoints(
+                  PointExpectation.numeric(1L).attributesExact(base + Attribute("messaging.operation.name", "send"))
+                ),
+              MetricExpectation
+                .sum[Long]("messaging.client.consumed.messages")
+                .exactlyPoints(
+                  PointExpectation.numeric(1L).attributesExact(base + Attribute("messaging.operation.name", "poll"))
+                )
+            )
+          ) match {
+            case Right(_)     => ()
+            case Left(errors) => fail(MetricExpectations.format(errors))
+          }
+        }
+      }
+    }
+  }
+
   test("metrics producer binding and serializer rebinding require no key renderer or tracing capabilities") {
     OtelJavaTestkit.inMemory[IO]().use { kit =>
       implicit val mp: MeterProvider[IO] = kit.meterProvider

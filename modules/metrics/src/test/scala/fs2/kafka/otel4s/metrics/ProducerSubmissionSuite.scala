@@ -144,7 +144,7 @@ final class ProducerSubmissionSuite extends CatsEffectSuite {
       for {
         reports <- cats.effect.Ref.of[IO, List[Throwable]](Nil)
         metrics <- KafkaMetrics.create[IO](
-          KafkaMetrics.Config.default.withoutSends.withDestinationMapping {
+          KafkaMetrics.Config.default.withoutSends.withPartitionIds(true).withDestinationMapping {
             case "bad" => throw failure
             case topic => Some(KafkaMetrics.Destination.Name(topic))
           },

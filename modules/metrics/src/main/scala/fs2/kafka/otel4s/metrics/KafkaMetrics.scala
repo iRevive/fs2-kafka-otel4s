@@ -60,7 +60,8 @@ object KafkaMetrics {
   }
 
   /** Controls metrics independently of span configuration. Concrete topic names are omitted by default; opt into known
-    * bounded names or provide a low-cardinality template mapping. No arbitrary span attributes are accepted.
+    * bounded names or provide a low-cardinality template mapping. Partition IDs are independently opt-in. No arbitrary
+    * span attributes are accepted.
     */
   sealed trait Config {
     private[otel4s] def processEnabled: Boolean
@@ -68,6 +69,7 @@ object KafkaMetrics {
     private[otel4s] def commitEnabled: Boolean
     private[otel4s] def deliveryEnabled: Boolean
     private[otel4s] def attemptsEnabled: Boolean
+    private[otel4s] def partitionIdsEnabled: Boolean
     private[otel4s] def destination: String => Option[Destination]
     private[otel4s] def serverAddress: Option[String]
     private[otel4s] def serverPort: Option[Int]
@@ -81,16 +83,22 @@ object KafkaMetrics {
     def withDestinationMapping(mapping: String => Option[Destination]): Config
     def withDestinationNames(topics: Set[String]): Config =
       withDestinationMapping(topic => Option.when(topics(topic))(Destination.Name(topic)))
+
+    /** Includes uniquely known partition IDs alongside concrete destination names when enabled. Disabled by default;
+      * unnamed destinations and destination templates never include partition IDs.
+      */
+    def withPartitionIds(enabled: Boolean): Config
     def withServerAddress(address: String, port: Option[Int]): Config
   }
   object Config {
-    val default: Config = Impl(true, true, true, true, true, _ => None, None, None)
+    val default: Config = Impl(true, true, true, true, true, false, _ => None, None, None)
     private final case class Impl(
         processEnabled: Boolean,
         sendEnabled: Boolean,
         commitEnabled: Boolean,
         deliveryEnabled: Boolean,
         attemptsEnabled: Boolean,
+        partitionIdsEnabled: Boolean,
         destination: String => Option[Destination],
         serverAddress: Option[String],
         serverPort: Option[Int]
@@ -101,6 +109,7 @@ object KafkaMetrics {
       def withoutDeliveryCounts: Config = copy(deliveryEnabled = false)
       def withoutSentCounts: Config = copy(attemptsEnabled = false)
       def withDestinationMapping(mapping: String => Option[Destination]): Config = copy(destination = mapping)
+      def withPartitionIds(enabled: Boolean): Config = copy(partitionIdsEnabled = enabled)
       def withServerAddress(address: String, port: Option[Int]): Config =
         copy(serverAddress = Some(address), serverPort = port)
     }
@@ -183,7 +192,8 @@ object KafkaMetrics {
         destination = destination.collect { case Destination.Name(value) => value },
         destinationTemplate = destination.collect { case Destination.Template(value) => value },
         partition = Option.when(
-          topics.size == 1 && partitions.size == 1 && metadata.destinations.forall(_.partition.nonEmpty)
+          config.partitionIdsEnabled && topics.size == 1 && partitions.size == 1 &&
+            metadata.destinations.forall(_.partition.nonEmpty)
         )(partitions.head),
         consumerGroup = metadata.group,
         serverAddress = config.serverAddress,
