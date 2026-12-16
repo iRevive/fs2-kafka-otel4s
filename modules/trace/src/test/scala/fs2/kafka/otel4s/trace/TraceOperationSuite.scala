@@ -25,10 +25,43 @@ import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.trace.SpanFinalizer
 import org.typelevel.otel4s.context.ContextManager
 import org.typelevel.otel4s.oteljava.testkit.OtelJavaTestkit
-import org.typelevel.otel4s.oteljava.testkit.trace.{EventExpectation, SpanExpectation, TraceForestExpectation}
+import org.typelevel.otel4s.oteljava.testkit.trace.{
+  EventExpectation,
+  SpanExpectation,
+  StatusExpectation,
+  TraceForestExpectation
+}
 
 final class TraceOperationSuite extends KafkaTracingTestSupport {
   private val failure = new IllegalStateException("finalizer")
+
+  for (deferred <- List(false, true)) {
+    test(s"throwing result attributes still finalize with the business outcome: deferred=$deferred") {
+      OtelJavaTestkit.inMemory[IO]().use { kit =>
+        implicit val cm: ContextManager[IO] = kit.contextManager
+        for {
+          tracer <- kit.tracerProvider.get("test")
+          observer = TraceOperation.resultObserver[IO, Int](
+            tracer.spanBuilder("operation"),
+            KafkaTracer.Config.Defaults.spanFinalizationStrategy,
+            _ => throw failure
+          )
+          result <- (if (deferred) OperationLifecycle.deferred(observer)(IO.pure(IO.pure(42))).flatten
+                     else OperationLifecycle.run(observer)(IO.pure(42))).attempt
+          spans <- kit.finishedSpans
+        } yield {
+          assertEquals(result, Left(failure))
+          assertExpected(
+            spans,
+            TraceForestExpectation.unordered(
+              root(SpanExpectation.internal("operation").status(StatusExpectation.unset).eventCount(0))
+            )
+          )
+        }
+      }
+    }
+  }
+
   test("event observation time is independent of the frozen operation completion time") {
     val observed = new java.util.concurrent.atomic.AtomicLong(200.seconds.toNanos)
     val backendClock = new io.opentelemetry.sdk.common.Clock {

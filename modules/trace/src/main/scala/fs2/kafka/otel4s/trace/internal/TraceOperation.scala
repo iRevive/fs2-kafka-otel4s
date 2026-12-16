@@ -46,8 +46,8 @@ private[otel4s] object TraceOperation {
             ObservedOperation[F, A](
               restore,
               completion =>
-                completion.result
-                  .traverse_(value => handle.span.addAttributes(onSuccess(value)))
+                (Concurrent[F].unit >> completion.result
+                  .traverse_(value => handle.span.addAttributes(onSuccess(value))))
                   .guarantee(handle.complete(completion.outcome, completion.time.end))
             )
           }

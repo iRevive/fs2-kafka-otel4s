@@ -20,6 +20,9 @@ import cats.Applicative
 import cats.effect.{Deferred, IO, Ref, Resource, Temporal}
 import fs2.kafka.otel4s.internal._
 import fs2.kafka.otel4s.trace.KafkaTracingTestSupport
+import fs2.kafka.otel4s.trace.KafkaTracer
+import fs2.kafka.otel4s.trace.internal.TraceOperation
+import org.typelevel.otel4s.context.ContextManager
 import io.opentelemetry.sdk.metrics.data.MetricData
 import io.opentelemetry.sdk.trace.samplers.Sampler
 import org.typelevel.otel4s.{Attribute, Attributes}
@@ -446,6 +449,59 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
             )
           }
         }
+    }
+  }
+
+  test("throwing trace result attributes retain the successful metric and finalize only once") {
+    OtelJavaTestkit.inMemory[IO]().use { testkit =>
+      implicit val cm: ContextManager[IO] = testkit.contextManager
+      val failure = new IllegalStateException("result attributes")
+      for {
+        state <- Ref.of[IO, (FiniteDuration, FiniteDuration)]((100.seconds, 10.seconds))
+        meter <- testkit.meterProvider.get("fs2.kafka")
+        tracer <- testkit.tracerProvider.get("fs2.kafka")
+        metrics <- MessagingMetrics.create(meter, error => IO.raiseError[Unit](error))
+        observer = TraceOperation
+          .resultObserver[IO, Int](
+            tracer.spanBuilder("send orders"),
+            KafkaTracer.Config.Defaults.spanFinalizationStrategy,
+            _ => throw failure
+          )
+          .followedBy(metrics.observer[Int](KafkaOperation.Send, _ => dimensions))
+        await <- OperationLifecycle.deferred(observer)(IO.pure(IO.pure(42)))(temporal(state))
+        _ <- state.set((102.seconds, 12.seconds))
+        first <- await.attempt
+        second <- await
+        spans <- testkit.finishedSpans
+        collected <- testkit.collectMetrics
+      } yield {
+        assertEquals(first, Left(failure))
+        assertEquals(second, 42)
+        assertExpected(
+          spans,
+          TraceForestExpectation.unordered(
+            root(
+              SpanExpectation
+                .internal("send orders")
+                .status(StatusExpectation.unset)
+                .eventCount(0)
+                .startTimestamp(100.seconds)
+                .endTimestamp(102.seconds)
+            )
+          )
+        )
+        assertMetrics(
+          collected,
+          duration(
+            "messaging.client.operation.duration",
+            base ++ Attributes(
+              Attribute("messaging.operation.name", "send"),
+              Attribute("messaging.operation.type", "send")
+            ),
+            2.0
+          )
+        )
+      }
     }
   }
 

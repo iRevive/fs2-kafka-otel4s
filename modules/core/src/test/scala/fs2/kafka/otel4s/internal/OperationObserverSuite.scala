@@ -102,6 +102,24 @@ final class OperationObserverSuite extends CatsEffectSuite {
     }
   }
 
+  for (throwing <- List("inner", "outer"); deferred <- List(false, true)) {
+    test(s"synchronous $throwing completion failure preserves the other observer: deferred=$deferred") {
+      val failure = new IllegalStateException("completion construction")
+      for {
+        events <- Ref.of[IO, Vector[String]](Vector.empty)
+        outer = observer(_ => if (throwing == "outer") throw failure else events.update(_ :+ "outer"))
+        inner = observer(_ => if (throwing == "inner") throw failure else events.update(_ :+ "inner"))
+        combined = outer.followedBy(inner)
+        result <- (if (deferred) OperationLifecycle.deferred(combined)(IO.pure(IO.pure(42))).flatten
+                   else OperationLifecycle.run(combined)(IO.pure(42))).attempt
+        log <- events.get
+      } yield {
+        assertEquals(result, Left(failure))
+        assertEquals(log, Vector(if (throwing == "inner") "outer" else "inner"))
+      }
+    }
+  }
+
   test("failing completion still attempts the enclosing observer") {
     val failure = new RuntimeException("metric recording")
     for {
