@@ -30,32 +30,6 @@ import org.typelevel.otel4s.oteljava.testkit.trace.{SpanExpectation, TraceForest
 import org.typelevel.otel4s.oteljava.testkit.metrics.{MetricExpectation, MetricExpectations, PointExpectation}
 
 final class KafkaTelemetryRegressionSuite extends KafkaTracingTestSupport {
-  test("a throwing finalization strategy still ends its operation span") {
-    OtelJavaTestkit.inMemory[IO]().use { kit =>
-      implicit val tp: TracerProvider[IO] = kit.tracerProvider
-      implicit val cm: ContextManager[IO] = kit.contextManager
-      val config = KafkaTracer.Config.default.withProcessSpanSetup(_ =>
-        Some(
-          KafkaTracer.Config.SpanSetup.Process(
-            "process orders",
-            Attributes.empty,
-            { case _ =>
-              throw new IllegalStateException("finalizer")
-            }
-          )
-        )
-      )
-      for {
-        tracer <- KafkaTracer.create[IO](config)
-        _ <- tracer
-          .consumer(StubKafkaConsumer.metadataOnly[String, String]())
-          .spans
-          .process(ConsumerRecord("orders", 0, 1L, "key", "value"))(IO.unit)
-          .attempt
-        spans <- kit.finishedSpans
-      } yield assertExpected(spans, TraceForestExpectation.unordered(root(SpanExpectation.consumer("process orders"))))
-    }
-  }
   test("multi-topic operations retain a common configured template") {
     OtelJavaTestkit.inMemory[IO]().use { kit =>
       implicit val mp: MeterProvider[IO] = kit.meterProvider

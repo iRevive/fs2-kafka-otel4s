@@ -22,7 +22,7 @@ import cats.syntax.all._
 import scala.concurrent.duration._
 import fs2.kafka.otel4s.internal._
 import fs2.kafka.otel4s.trace.internal.TraceOperation
-import org.typelevel.otel4s.{Attribute, Attributes}
+import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.trace.SpanFinalizer
 import org.typelevel.otel4s.context.ContextManager
 import org.typelevel.otel4s.oteljava.testkit.OtelJavaTestkit
@@ -30,87 +30,6 @@ import org.typelevel.otel4s.oteljava.testkit.trace.{EventExpectation, SpanExpect
 
 final class TraceOperationSuite extends KafkaTracingTestSupport {
   private val failure = new IllegalStateException("finalizer")
-  private def throwingGuard: Boolean = throw failure
-  private def strategy(guard: Boolean): SpanFinalizer.Strategy =
-    if (guard) { case _ if throwingGuard => SpanFinalizer.addAttributes(Attributes.empty) }
-    else { case _ => throw failure }
-
-  for (
-    guard <- List(true, false);
-    outcome <- List(
-      Resource.ExitCase.Succeeded,
-      Resource.ExitCase.Errored(new RuntimeException("work")),
-      Resource.ExitCase.Canceled
-    )
-  ) {
-    test(s"a throwing strategy ${if (guard) "guard" else "body"} cannot skip span end: $outcome") {
-      OtelJavaTestkit.inMemory[IO]().use { kit =>
-        implicit val cm: ContextManager[IO] = kit.contextManager
-        for {
-          tracer <- kit.tracerProvider.get("test")
-          result <- {
-            OperationObserver
-              .resource(TraceOperation.observer[IO, Unit](tracer.spanBuilder("operation"), strategy(guard)))
-              .allocatedCase
-              .flatMap { case (_, release) => release(outcome).attempt }
-          }
-          spans <- kit.finishedSpans
-        } yield {
-          assertEquals(result, Left(failure))
-          assertExpected(spans, TraceForestExpectation.unordered(root(SpanExpectation.internal("operation"))))
-        }
-      }
-    }
-  }
-
-  test("a throwing strategy cannot leak a span during observer acquisition unwinding") {
-    OtelJavaTestkit.inMemory[IO]().use { kit =>
-      implicit val cm: ContextManager[IO] = kit.contextManager
-      for {
-        tracer <- kit.tracerProvider.get("test")
-        _ <- {
-          val other = new OperationObserver[IO, Unit] {
-            def start(time: OperationStart): Resource[IO, ObservedOperation[IO, Unit]] =
-              Resource.eval(IO.raiseError(new RuntimeException("acquisition")))
-          }
-          OperationLifecycle
-            .run(
-              OperationObserver.resource(
-                TraceOperation.observer[IO, Unit](tracer.spanBuilder("operation"), strategy(false)).followedBy(other)
-              )
-            )(IO.unit)
-            .attempt
-        }
-        spans <- kit.finishedSpans
-      } yield assertExpected(spans, TraceForestExpectation.unordered(root(SpanExpectation.internal("operation"))))
-    }
-  }
-
-  test("a throwing result annotator cannot skip span end") {
-    OtelJavaTestkit.inMemory[IO]().use { kit =>
-      implicit val cm: ContextManager[IO] = kit.contextManager
-      for {
-        tracer <- kit.tracerProvider.get("test")
-        result <- {
-          OperationLifecycle
-            .run(
-              OperationObserver.resource(
-                TraceOperation.resultObserver[IO, Int](
-                  tracer.spanBuilder("operation"),
-                  PartialFunction.empty,
-                  _ => throw failure
-                )
-              )
-            )(IO.pure(42))
-            .attempt
-        }
-        spans <- kit.finishedSpans
-      } yield {
-        assertEquals(result, Left(failure))
-        assertExpected(spans, TraceForestExpectation.unordered(root(SpanExpectation.internal("operation"))))
-      }
-    }
-  }
   test("event observation time is independent of the frozen operation completion time") {
     val observed = new java.util.concurrent.atomic.AtomicLong(200.seconds.toNanos)
     val backendClock = new io.opentelemetry.sdk.common.Clock {

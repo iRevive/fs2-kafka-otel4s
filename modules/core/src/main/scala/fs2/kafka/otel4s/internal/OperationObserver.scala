@@ -81,10 +81,7 @@ private[otel4s] trait OperationObserver[F[_], A] { self =>
           other.start(time).mapK(outer.run).map { inner =>
             ObservedOperation(
               outer.run.compose(inner.run),
-              completion =>
-                F.unit
-                  .flatMap(_ => inner.complete(completion))
-                  .guarantee(F.unit.flatMap(_ => outer.complete(completion)))
+              completion => inner.complete(completion).guarantee(outer.complete(completion))
             )
           }
         }
