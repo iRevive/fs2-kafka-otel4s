@@ -232,9 +232,10 @@ Running only the outer effect leaves the send span open. Create spans end after 
 before Kafka acknowledgment.
 
 Repeated or concurrent evaluation of the same acknowledgment runs the underlying effect each time.
-The first terminal outcome owns the send span's result attributes and finalization. Later evaluations
-keep their own result, error, or cancellation without changing the completed send span. This does not
-cache acknowledgment results or start background work.
+The first completion finalizes the send span. Each evaluation keeps its own result, error, or cancellation.
+Concurrent successful evaluations may add broker-result attributes before the span ends, including while
+another evaluation is finalizing a failure or cancellation. A failed or canceled span can therefore carry
+broker-result metadata. Acknowledgment results are not cached, and no background work is started.
 
 With the default send-span finalization strategy:
 

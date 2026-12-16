@@ -284,7 +284,7 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
     }
   }
 
-  test("repeated acknowledgment executes each time but enriches and finalizes only once") {
+  test("repeated acknowledgment executes each time and finalizes the send span only once") {
     KafkaTracerTestkit.create().use { testkit =>
       implicit val tp: TracerProvider[IO] = testkit.tracerProvider
       implicit val contextManager: ContextManager[IO] = testkit.contextManager
