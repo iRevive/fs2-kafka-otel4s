@@ -30,7 +30,186 @@ import org.typelevel.otel4s.oteljava.testkit.trace.{SpanExpectation, TraceForest
 import org.typelevel.otel4s.oteljava.testkit.metrics.{MetricExpectation, MetricExpectations, PointExpectation}
 import scala.concurrent.duration._
 
+@scala.annotation.nowarn("msg=method withSerializers in trait InstrumentedKafkaProducer is deprecated")
 final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
+  for (tracing <- List(true, false)) {
+    test(s"inherited tracing helpers respect signal enablement: tracing=$tracing") {
+      OtelJavaTestkit.inMemory[IO]().use { kit =>
+        // A disabled signal must not access its provider, including through inherited helpers.
+        implicit val tp: TracerProvider[IO] = if (tracing) kit.tracerProvider else null
+        implicit val mp: MeterProvider[IO] = kit.meterProvider
+        implicit val cm: ContextManager[IO] = kit.contextManager
+        for {
+          telemetry <- KafkaTelemetry.create[IO](
+            if (tracing) KafkaTelemetry.Config.default else KafkaTelemetry.Config.default.withoutTracing,
+            IO.raiseError[Unit](_)
+          )
+          raw <- StubKafkaProducer.recorder[String, String]()
+          producer: TracedKafkaProducer[IO, String, String] = telemetry.producer(raw)
+          record <- producer.injectHeaders(ProducerRecord("orders", "key", "value"))
+          records <- producer.injectHeaders(ProducerRecords.one(record))
+          _ <- producer.spans.produce(records)(raw.produce).flatten
+          _ <- producer.produce(records).flatten
+          spans <- kit.finishedSpans
+          measurements <- kit.collectMetrics
+        } yield {
+          assertExpected(
+            spans,
+            if (tracing)
+              TraceForestExpectation.unordered(
+                root(SpanExpectation.producer("send orders")),
+                root(SpanExpectation.producer("send orders"))
+              )
+            else TraceForestExpectation.empty
+          )
+          assertEquals(
+            MetricExpectations.checkAll(
+              measurements,
+              List(
+                MetricExpectation
+                  .histogram("messaging.client.operation.duration")
+                  .exactlyPoints(
+                    PointExpectation.histogram.count(if (tracing) 2 else 1)
+                  )
+              )
+            ),
+            Right(())
+          )
+        }
+      }
+    }
+  }
+
+  test("upstream producer pipes and both serializer paths retain tracing and metrics") {
+    OtelJavaTestkit.inMemory[IO]().use { kit =>
+      implicit val tp: TracerProvider[IO] = kit.tracerProvider
+      implicit val mp: MeterProvider[IO] = kit.meterProvider
+      implicit val cm: ContextManager[IO] = kit.contextManager
+      final class OpaqueKey
+      for {
+        telemetry <- KafkaTelemetry.create[IO](KafkaTelemetry.Config.default, IO.raiseError[Unit](_))
+        tracer <- KafkaTracer.create[IO](KafkaTracer.Config.default)
+        metrics <- KafkaMetrics.create[IO](KafkaMetrics.Config.default, IO.raiseError[Unit](_))
+        raw <- StubKafkaProducer.recorder[String, String]()
+        bound = telemetry.producer(raw)
+        plain = bound.withSerializers(Serializer.asNull[IO, Int], Serializer.asNull[IO, String])
+        opaque = bound.withSerializers(Serializer.asNull[IO, OpaqueKey], Serializer.asNull[IO, String])
+        evidenced = bound.tracedWithSerializers(Serializer.asNull[IO, Int], Serializer.asNull[IO, String])
+        upstream: KafkaProducer[IO, Int, String] = plain
+          .imapK[IO](cats.arrow.FunctionK.id[IO], cats.arrow.FunctionK.id[IO])
+        _ <- fs2.Stream
+          .emit(ProducerRecords.one(ProducerRecord("orders", 42, "value")))
+          .covary[IO]
+          .through(KafkaProducer.pipe(upstream))
+          .compile
+          .drain
+        _ <- opaque.produce(ProducerRecords.one(ProducerRecord("orders", new OpaqueKey, "value"))).flatten
+        _ <- evidenced.produce(ProducerRecords.one(ProducerRecord("orders", 42, "value"))).flatten
+        completions <- raw.getCompletions
+        spans <- kit.finishedSpans
+        measurements <- kit.collectMetrics
+      } yield {
+        assertEquals(completions, 3)
+        val attributes = Attributes(
+          Attribute("messaging.system.name", "kafka"),
+          Attribute("messaging.operation.name", "send"),
+          Attribute("messaging.operation.type", "send"),
+          Attribute("messaging.destination.name", "orders"),
+          Attribute("messaging.client.id", "producer-client")
+        )
+        assertExpected(
+          spans,
+          TraceForestExpectation.unordered(
+            root(SpanExpectation.producer("send orders").attributesExact(attributes)),
+            root(SpanExpectation.producer("send orders").attributesExact(attributes)),
+            root(
+              SpanExpectation
+                .producer("send orders")
+                .attributesExact(attributes ++ Attributes(Attribute("kafka.message.key", "42")))
+            )
+          )
+        )
+        assertEquals(
+          MetricExpectations.checkAll(
+            measurements,
+            List(
+              MetricExpectation
+                .histogram("messaging.client.operation.duration")
+                .exactlyPoints(
+                  PointExpectation.histogram
+                    .count(3)
+                    .attributesExact(
+                      Attributes(
+                        Attribute("messaging.system.name", "kafka"),
+                        Attribute("messaging.operation.name", "send"),
+                        Attribute("messaging.operation.type", "send")
+                      )
+                    )
+                )
+            )
+          ),
+          Right(())
+        )
+        intercept[IllegalArgumentException](telemetry.producer(bound))
+        intercept[IllegalArgumentException](tracer.producer(plain))
+        intercept[IllegalArgumentException](metrics.producer(evidenced))
+      }
+    }
+  }
+
+  test("combined producer forwards upstream configuration and transaction primitives") {
+    OtelJavaTestkit.inMemory[IO]().use { kit =>
+      implicit val tp: TracerProvider[IO] = kit.tracerProvider
+      implicit val mp: MeterProvider[IO] = kit.meterProvider
+      implicit val cm: ContextManager[IO] = kit.contextManager
+      for {
+        events <- Ref.of[IO, Vector[String]](Vector.empty)
+        offsets = Map(
+          new org.apache.kafka.common.TopicPartition("orders", 0) ->
+            new org.apache.kafka.clients.consumer.OffsetAndMetadata(42L)
+        )
+        group = new org.apache.kafka.clients.consumer.ConsumerGroupMetadata(
+          "workers",
+          0,
+          "member",
+          java.util.Optional.empty[String]()
+        )
+        settings = ProducerSettings[IO, String, String](Serializer.asNull[IO, String], Serializer.asNull[IO, String])
+        raw = new StubKafkaProducer[String, String](settings) {
+          override def initTransactions: IO[Unit] = events.update(_ :+ "init")
+          override def transaction: cats.effect.Resource[IO, Unit] =
+            cats.effect.Resource.make(events.update(_ :+ "begin"))(_ => events.update(_ :+ "end"))
+          override def sendOffsetsToTransaction(
+              actualOffsets: Map[
+                org.apache.kafka.common.TopicPartition,
+                org.apache.kafka.clients.consumer.OffsetAndMetadata
+              ],
+              actualGroup: org.apache.kafka.clients.consumer.ConsumerGroupMetadata
+          ): IO[Unit] = IO {
+            assertEquals(actualOffsets, offsets)
+            assertEquals(actualGroup, group)
+          } *> events.update(_ :+ "offsets")
+          override def metrics: IO[Map[org.apache.kafka.common.MetricName, org.apache.kafka.common.Metric]] =
+            events.update(_ :+ "metrics").as(Map.empty)
+          override def partitionsFor(topic: String): IO[List[org.apache.kafka.common.PartitionInfo]] =
+            events.update(_ :+ topic).as(Nil)
+        }
+        telemetry <- KafkaTelemetry.create[IO](KafkaTelemetry.Config.default, IO.raiseError[Unit](_))
+        producer: KafkaProducer.WithSettings[IO, String, String] = telemetry.producer(raw)
+        _ <- producer.initTransactions
+        _ <- producer.transaction.use(_ => producer.sendOffsetsToTransaction(offsets, group))
+        metricData <- producer.metrics
+        partitions <- producer.partitionsFor("orders")
+        recorded <- events.get
+      } yield {
+        assertEquals(producer.settings, settings)
+        assertEquals(metricData, Map.empty[org.apache.kafka.common.MetricName, org.apache.kafka.common.Metric])
+        assertEquals(partitions, List.empty[org.apache.kafka.common.PartitionInfo])
+        assertEquals(recorded, Vector("init", "begin", "offsets", "end", "metrics", "orders"))
+      }
+    }
+  }
+
   for (tracing <- List(true, false); metrics <- List(true, false); lowLevel <- List(false, true)) {
     test(s"shared producer owner: tracing=$tracing metrics=$metrics lowLevel=$lowLevel") {
       OtelJavaTestkit

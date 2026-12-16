@@ -20,7 +20,7 @@ import cats.effect.{Resource, Temporal}
 import cats.syntax.all._
 import fs2.Chunk
 import fs2.kafka._
-import fs2.kafka.otel4s.KafkaConsumerTelemetry
+import fs2.kafka.otel4s.InstrumentedKafkaConsumer
 import fs2.kafka.otel4s.internal._
 import fs2.kafka.otel4s.metrics.internal.{MessagingMetrics, MetricDimensions}
 import org.apache.kafka.common.TopicPartition
@@ -39,7 +39,7 @@ sealed trait KafkaMetrics[F[_]] {
   def producer[K, V](raw: KafkaProducer.WithSettings[F, K, V]): KafkaProducer.WithSettings[F, K, V]
 
   /** Binds managed delivery, processing and commits to a consumer without tracing capabilities. */
-  def consumer[K, V](raw: KafkaConsumer[F, K, V]): KafkaConsumerTelemetry[F, K, V]
+  def consumer[K, V](raw: KafkaConsumer[F, K, V]): InstrumentedKafkaConsumer[F, K, V]
 
   /** Low-level producer operations. Broker and destination policies come from this factory's configuration. */
   def producerMetrics: ProducerMetrics[F]
@@ -150,9 +150,9 @@ object KafkaMetrics {
           Impl.this.producer(raw.withSerializers(key, value))
       }
 
-    def consumer[K, V](raw: KafkaConsumer[F, K, V]): KafkaConsumerTelemetry[F, K, V] = {
+    def consumer[K, V](raw: KafkaConsumer[F, K, V]): InstrumentedKafkaConsumer[F, K, V] = {
       val operations = consumerMetrics(raw.settings.properties.get("group.id"))
-      KafkaConsumerTelemetry.create(
+      InstrumentedKafkaConsumer.create(
         raw,
         new KafkaConsumerOperations[F, K, V] {
           def process[A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] = operations.process(record)(fa)

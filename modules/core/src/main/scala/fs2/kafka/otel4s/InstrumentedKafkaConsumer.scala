@@ -29,7 +29,7 @@ import org.apache.kafka.clients.consumer.OffsetAndMetadata
   * explicit delivery boundary; do not combine it with another receive wrapper for the same delivery. Raw underlying
   * operations add no telemetry. Receive spans are delivery boundaries, not measured Java poll latency.
   */
-sealed trait KafkaConsumerTelemetry[F[_], K, V] {
+sealed trait InstrumentedKafkaConsumer[F[_], K, V] {
   def underlying: KafkaConsumer[F, K, V]
   def process[A](record: ConsumerRecord[K, V])(fa: F[A]): F[A]
   def processBatch[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A]
@@ -40,17 +40,17 @@ sealed trait KafkaConsumerTelemetry[F[_], K, V] {
   def records[A](f: CommittableConsumerRecord[F, K, V] => F[A]): Stream[F, A]
 }
 
-object KafkaConsumerTelemetry {
+object InstrumentedKafkaConsumer {
   private[otel4s] def create[F[_]: Concurrent, K, V](
       raw: KafkaConsumer[F, K, V],
       operations: KafkaConsumerOperations[F, K, V]
-  ): KafkaConsumerTelemetry[F, K, V] =
+  ): InstrumentedKafkaConsumer[F, K, V] =
     new Impl(raw, operations)
 
   private final class Impl[F[_]: Concurrent, K, V](
       val underlying: KafkaConsumer[F, K, V],
       operations: KafkaConsumerOperations[F, K, V]
-  ) extends KafkaConsumerTelemetry[F, K, V] {
+  ) extends InstrumentedKafkaConsumer[F, K, V] {
     private val client = new KafkaConsumerClient(underlying, operations)
     def process[A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] = operations.process(record)(fa)
     def processBatch[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = operations.processBatch(records)(fa)

@@ -20,7 +20,13 @@ import cats.effect.{Concurrent, Resource, Temporal}
 import cats.syntax.all._
 import fs2.Chunk
 import fs2.kafka._
-import fs2.kafka.otel4s.internal.{KafkaObservation, KafkaConsumerOperations, KafkaProducerClient, KafkaOperation}
+import fs2.kafka.otel4s.internal.{
+  KafkaObservation,
+  KafkaConsumerOperations,
+  KafkaProducerBinding,
+  KafkaProducerClient,
+  KafkaOperation
+}
 import org.apache.kafka.common.TopicPartition
 import org.apache.kafka.clients.consumer.OffsetAndMetadata
 import fs2.kafka.otel4s.metrics.KafkaMetrics
@@ -34,8 +40,8 @@ import org.typelevel.otel4s.trace.TracerProvider
   * scope propagation and exemplars. Disabled signals do not initialize their provider.
   */
 sealed trait KafkaTelemetry[F[_]] {
-  def producer[K: KafkaMessageKey, V](producer: KafkaProducer.WithSettings[F, K, V]): KafkaProducerTelemetry[F, K, V]
-  def consumer[K: KafkaMessageKey, V](consumer: KafkaConsumer[F, K, V]): KafkaConsumerTelemetry[F, K, V]
+  def producer[K: KafkaMessageKey, V](producer: KafkaProducer.WithSettings[F, K, V]): InstrumentedKafkaProducer[F, K, V]
+  def consumer[K: KafkaMessageKey, V](consumer: KafkaConsumer[F, K, V]): InstrumentedKafkaConsumer[F, K, V]
 
   /** Low-level producer operations using explicit tracing metadata and the shared signal lifecycle. */
   def producerTelemetry(metadata: ProducerMetadata.Provider[F]): ProducerTelemetry[F]
@@ -105,29 +111,50 @@ object KafkaTelemetry {
   ) extends KafkaTelemetry[F] {
     def producer[K: KafkaMessageKey, V](
         producer: KafkaProducer.WithSettings[F, K, V]
-    ): KafkaProducerTelemetry[F, K, V] = {
-      val metadata = ProducerMetadata.Provider.fromProducer(producer)
-      val operations = producerTelemetry(metadata)
-      val client = new KafkaProducerClient[F, K, V](producer, records => operations.produce(records)(producer.produce))
-      new KafkaProducerTelemetry[F, K, V] {
+    ): InstrumentedKafkaProducer[F, K, V] = {
+      KafkaProducerClient.requireRaw(producer)
+      val traced = tracer.fold(
+        TracedKafkaProducer.noop(metrics.fold(producer)(_.producer(producer)))
+      )(_.producer(producer))
+      new InstrumentedKafkaProducer[F, K, V] with KafkaProducerBinding {
         val underlying: KafkaProducer.WithSettings[F, K, V] = producer
-        def produce(records: ProducerRecords[K, V]): F[F[ProducerResult[K, V]]] = client.produce(records)
+        val spans: ProducerSpans[F] = traced.spans
+        def injectHeaders(record: ProducerRecord[K, V]): F[ProducerRecord[K, V]] = traced.injectHeaders(record)
+        def injectHeaders(records: ProducerRecords[K, V]): F[ProducerRecords[K, V]] = traced.injectHeaders(records)
+        def produce(records: ProducerRecords[K, V]): F[F[ProducerResult[K, V]]] = traced.produce(records)
         def produceTransactionally(records: ProducerRecords[K, V]): F[ProducerResult[K, V]] =
-          client.produceTransactionally(records)
+          traced.produceTransactionally(records)
         def produceAndCommitTransactionally(records: TransactionalProducerRecords[F, K, V]): F[ProducerResult[K, V]] =
-          client.produceAndCommitTransactionally(records)
-        def withSerializers[K2: KafkaMessageKey, V2](
+          traced.produceAndCommitTransactionally(records)
+        def initTransactions: F[Unit] = underlying.initTransactions
+        def transaction: Resource[F, Unit] = underlying.transaction
+        def sendOffsetsToTransaction(
+            offsets: Map[TopicPartition, OffsetAndMetadata],
+            group: org.apache.kafka.clients.consumer.ConsumerGroupMetadata
+        ): F[Unit] = underlying.sendOffsetsToTransaction(offsets, group)
+        def metrics: F[Map[org.apache.kafka.common.MetricName, org.apache.kafka.common.Metric]] = underlying.metrics
+        def partitionsFor(topic: String): F[List[org.apache.kafka.common.PartitionInfo]] =
+          underlying.partitionsFor(topic)
+        def settings: ProducerSettings[F, K, V] = underlying.settings
+        def withSerializers[K2, V2](
             key: KeySerializer[F, K2],
             value: ValueSerializer[F, V2]
-        ): KafkaProducerTelemetry[F, K2, V2] =
+        ): InstrumentedKafkaProducer[F, K2, V2] = {
+          import KafkaMessageKey.Noop._
+          Impl.this.producer(underlying.withSerializers(key, value))
+        }
+        def tracedWithSerializers[K2: KafkaMessageKey, V2](
+            key: KeySerializer[F, K2],
+            value: ValueSerializer[F, V2]
+        ): InstrumentedKafkaProducer[F, K2, V2] =
           Impl.this.producer(underlying.withSerializers(key, value))
       }
     }
-    def consumer[K: KafkaMessageKey, V](consumer: KafkaConsumer[F, K, V]): KafkaConsumerTelemetry[F, K, V] = {
+    def consumer[K: KafkaMessageKey, V](consumer: KafkaConsumer[F, K, V]): InstrumentedKafkaConsumer[F, K, V] = {
       val metadata =
         if (tracer.isDefined) ConsumerMetadata.Provider.fromConsumer(consumer)
         else ConsumerMetadata.Provider.constant[F](ConsumerMetadata(None, consumer.settings.properties.get("group.id")))
-      KafkaConsumerTelemetry.create(consumer, consumerTelemetry(metadata).bind[K, V])
+      InstrumentedKafkaConsumer.create(consumer, consumerTelemetry(metadata).bind[K, V])
     }
 
     def producerTelemetry(metadata: ProducerMetadata.Provider[F]): ProducerTelemetry[F] = {
@@ -179,20 +206,32 @@ object KafkaTelemetry {
   }
 }
 
-/** A producer handle with explicit operation methods. It does not inherit the entire upstream producer interface;
-  * configure the raw client through underlying, and rebind serializers here to retain key-type evidence. Send
+/** A producer implementing the upstream interface with tracing and metrics sharing one operation owner. Send
   * spans/histograms finish at the first terminal await; abandoned awaits remain unfinished. These operations do not
   * automatically count per-record sends because aggregate batch outcomes cannot identify partial attempts.
   */
-sealed trait KafkaProducerTelemetry[F[_], K, V] {
+sealed trait InstrumentedKafkaProducer[F[_], K, V] extends TracedKafkaProducer[F, K, V] {
+
+  /** The raw client. Operations invoked directly on it bypass this handle's instrumentation. */
   def underlying: KafkaProducer.WithSettings[F, K, V]
-  def produce(records: ProducerRecords[K, V]): F[F[ProducerResult[K, V]]]
-  def produceTransactionally(records: ProducerRecords[K, V]): F[ProducerResult[K, V]]
-  def produceAndCommitTransactionally(records: TransactionalProducerRecords[F, K, V]): F[ProducerResult[K, V]]
-  def withSerializers[K2: KafkaMessageKey, V2](
+
+  /** Changes serializers while retaining both signals, but omits derived `kafka.message.key` attributes for the new key
+    * type. Use [[tracedWithSerializers]] to supply key-rendering evidence.
+    */
+  @deprecated(
+    "Use tracedWithSerializers instead. withSerializers keeps tracing and metrics but drops KafkaMessageKey-based key extraction for the new key type.",
+    since = "0.4.0"
+  )
+  override def withSerializers[K2, V2](
       key: KeySerializer[F, K2],
       value: ValueSerializer[F, V2]
-  ): KafkaProducerTelemetry[F, K2, V2]
+  ): InstrumentedKafkaProducer[F, K2, V2]
+
+  /** Changes serializers while retaining both signals and deriving key attributes with the new key type's evidence. */
+  override def tracedWithSerializers[K2: KafkaMessageKey, V2](
+      key: KeySerializer[F, K2],
+      value: ValueSerializer[F, V2]
+  ): InstrumentedKafkaProducer[F, K2, V2]
 }
 
 /** Producer operation instrumentation without a bound client. The callback must publish the supplied prepared records

@@ -39,12 +39,32 @@ including clearing a previously configured port. Per-operation trace attributes 
 their usual precedence over constant attributes.
 Trace span suppression and custom attributes do not disable or label metrics.
 
-The producer handle exposes `produce`, `produceTransactionally`, and
-`produceAndCommitTransactionally`. Rebind serializers with its `withSerializers`
-method to retain both signals and the new key type's evidence. Its `underlying`
+`InstrumentedKafkaProducer` extends `TracedKafkaProducer`, so it works with
+existing producer APIs and `KafkaProducer.pipe`, and exposes `spans` and
+`injectHeaders`. Rebind serializers with
+`tracedWithSerializers` to retain both signals and the new key type's evidence.
+The inherited `withSerializers` override is deprecated: it retains both signals
+but omits derived `kafka.message.key` attributes after rebinding. Its `underlying`
 client exposes raw operations without added telemetry.
 
-The consumer handle exposes managed `consumeRecord`, `consumeChunk`, and `records`
+When tracing is disabled, `injectHeaders` and `spans` are no-op tracing helpers;
+normal producer operations still record enabled metrics. For caller-owned send
+boundaries that must observe metrics independently of tracing, use `producerTelemetry`.
+
+```scala mdoc:silent
+import fs2.kafka.{KafkaProducer, Serializer}
+
+def configuredProducer(
+    telemetry: KafkaTelemetry[IO],
+    raw: KafkaProducer.WithSettings[IO, String, String]
+): KafkaProducer.WithSettings[IO, Int, String] =
+  telemetry.producer(raw).tracedWithSerializers(
+    Serializer[IO, Int],
+    Serializer[IO, String]
+  )
+```
+
+`InstrumentedKafkaConsumer` exposes managed `consumeRecord`, `consumeChunk`, and `records`
 operations plus explicit `process`, `processBatch`, `receive`, and `commitOffsets`
 primitives. Managed consumption records delivery, ends receive, processes, and
 commits after success. Primitive processing does not invent delivery or commits.
