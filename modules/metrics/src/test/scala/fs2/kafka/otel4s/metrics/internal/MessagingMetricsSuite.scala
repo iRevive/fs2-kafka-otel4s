@@ -388,7 +388,7 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
     sampled <- List(true, false)
     outcome <- List("success", "failure", "cancellation")
   } {
-    test(s"exact span/histogram parity for $outcome with sampled=$sampled") {
+    test(s"wall-clock span end and monotonic histogram duration for $outcome with sampled=$sampled") {
       OtelJavaTestkit
         .inMemory[IO](
           _.addTracerProviderCustomizer(_.setSampler(if (sampled) Sampler.alwaysOn() else Sampler.alwaysOff()))
@@ -434,7 +434,7 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
                       .status(if (outcome == "success") StatusExpectation.unset else StatusExpectation.error)
                       .attributesExact(error)
                       .startTimestamp(100.seconds)
-                      .endTimestamp(102.seconds)
+                      .endTimestamp(1.second)
                   )
                 )
               else TraceForestExpectation.empty
@@ -546,7 +546,7 @@ final class MessagingMetricsSuite extends KafkaTracingTestSupport {
           OperationLifecycle
             .deferred(observers)(IO.pure(IO.pure(42)))(temporal(state))
         )
-        _ <- state.set((1.second, 12.seconds))
+        _ <- state.set((102.seconds, 12.seconds))
         _ <- testkit.contextManager.scope(caller)((await *> observe("caller-restored")).start.flatMap(_.joinWithNever))
         spans <- testkit.finishedSpans
         collected <- testkit.collectMetrics

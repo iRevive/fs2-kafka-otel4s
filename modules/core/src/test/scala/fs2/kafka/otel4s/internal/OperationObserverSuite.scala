@@ -32,7 +32,7 @@ final class OperationObserverSuite extends CatsEffectSuite {
         IO.pure(ObservedOperation(FunctionK.id[IO], complete))
     }
 
-  test("observers share the same frozen interval, independently of wall-clock changes and recording overhead") {
+  test("observers share frozen wall-clock boundaries and monotonic duration, excluding recording overhead") {
     for {
       state <- Ref.of[IO, (FiniteDuration, FiniteDuration)]((100.seconds, 10.seconds))
       c = temporal(state)
@@ -44,10 +44,11 @@ final class OperationObserverSuite extends CatsEffectSuite {
       )(c)
       values <- completed.get
     } yield {
-      val expected = OperationCompletion(OperationTime(100.seconds, 2.seconds), Resource.ExitCase.Succeeded, Some(42))
+      val expected =
+        OperationCompletion(OperationTime(100.seconds, 500.seconds, 2.seconds), Resource.ExitCase.Succeeded, Some(42))
       assertEquals(result, 42)
       assertEquals(values, Vector(expected, expected))
-      assertEquals(expected.time.end, 102.seconds)
+      assertEquals(expected.time.end, 500.seconds)
     }
   }
 
@@ -72,7 +73,10 @@ final class OperationObserverSuite extends CatsEffectSuite {
         values <- completed.get
       } yield {
         val exit = if (outcome == "failure") Resource.ExitCase.Errored(failure) else Resource.ExitCase.Canceled
-        assertEquals(values, Vector(OperationCompletion[Int](OperationTime(100.seconds, 3.seconds), exit, None)))
+        assertEquals(
+          values,
+          Vector(OperationCompletion[Int](OperationTime(100.seconds, 1.second, 3.seconds), exit, None))
+        )
       }
     }
   }
@@ -97,7 +101,9 @@ final class OperationObserverSuite extends CatsEffectSuite {
       assertEquals((first, second), (1, 2))
       assertEquals(
         values,
-        Vector(OperationCompletion(OperationTime(100.seconds, 10.seconds), Resource.ExitCase.Succeeded, Some(1)))
+        Vector(
+          OperationCompletion(OperationTime(100.seconds, 1.second, 10.seconds), Resource.ExitCase.Succeeded, Some(1))
+        )
       )
     }
   }

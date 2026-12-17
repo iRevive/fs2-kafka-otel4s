@@ -225,7 +225,7 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
           implicit val cm: ContextManager[IO] = kit.contextManager
           for {
             now <- Ref.of[IO, FiniteDuration](10.seconds)
-            temporal = TestTemporal(IO.pure(100.seconds), now.get)
+            temporal = TestTemporal(now.get.map(_ + 90.seconds), now.get)
             config = (if (tracing) KafkaTelemetry.Config.default else KafkaTelemetry.Config.default.withoutTracing)
             configured =
               if (metrics) config.withMetrics(KafkaMetrics.Config.default.withDestinationNames(Set("orders")))
@@ -331,8 +331,13 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
     }
   }
 
-  for (sampled <- List(true, false); outcome <- List("success", "error", "cancel"); lowLevel <- List(false, true)) {
-    test(s"consumer process shares duration and outcome with unsampled support: $sampled/$outcome lowLevel=$lowLevel") {
+  for {
+    sampled <- List(true, false)
+    outcome <- List("success", "error", "cancel")
+    lowLevel <- List(false, true)
+    wallEnd <- List(99.seconds, 105.seconds)
+  } {
+    test(s"process freezes wall end independently of duration: $sampled/$outcome lowLevel=$lowLevel end=$wallEnd") {
       OtelJavaTestkit
         .inMemory[IO](
           _.addTracerProviderCustomizer(
@@ -349,10 +354,11 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
           val failure = new IllegalStateException("handler")
           for {
             now <- Ref.of[IO, FiniteDuration](10.seconds)
-            temporal = TestTemporal(IO.pure(100.seconds), now.get)
+            wall <- Ref.of[IO, FiniteDuration](100.seconds)
+            temporal = TestTemporal(wall.get, now.get)
             telemetry <- KafkaTelemetry
               .create[IO](KafkaTelemetry.Config.default, IO.raiseError[Unit](_))(temporal, tp, mp, cm)
-            work = now.set(12.seconds) *> (outcome match {
+            work = wall.set(wallEnd) *> now.set(12.seconds) *> (outcome match {
               case "error"  => IO.raiseError[Unit](failure)
               case "cancel" => IO.canceled *> IO.never[Unit]
               case _        => IO.unit
@@ -380,7 +386,7 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
                       .consumer("process orders")
                       .scopeName("fs2.kafka")
                       .startTimestamp(100.seconds)
-                      .endTimestamp(102.seconds)
+                      .endTimestamp(wallEnd)
                       .status(
                         if (outcome == "success") org.typelevel.otel4s.oteljava.testkit.trace.StatusExpectation.unset
                         else org.typelevel.otel4s.oteljava.testkit.trace.StatusExpectation.error

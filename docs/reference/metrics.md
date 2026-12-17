@@ -13,8 +13,10 @@ a separate adapter and are not exported by this module.
 
 Durations use the recommended explicit boundaries: 0.005, 0.01, 0.025, 0.05, 0.075,
 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, and 10 seconds. Trace and metric operation
-observers share an epoch anchor, monotonic elapsed time, and business outcome.
-Completion recording overhead is excluded from that elapsed time. Submission counter
+observers share operation boundaries and business outcome. Span start and end use
+wall-clock readings; histogram durations use monotonic elapsed time. Their durations
+can differ, particularly when the system clock is adjusted. Completion recording
+overhead is excluded from both measurements. Submission counter
 recording happens inside the logical send interval. Events and exceptions retain
 the backend recording timestamp, independently of the frozen operation end. Recording
 an exception does not force its timestamp to match span end. Metrics remain active when

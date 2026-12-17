@@ -26,7 +26,9 @@ import scala.concurrent.duration.FiniteDuration
 /** An epoch anchor and monotonic start, captured once for all signals observing an operation. */
 private[otel4s] final case class OperationStart(epoch: FiniteDuration, monotonic: FiniteDuration) {
   def finish[F[_]: Clock]: F[OperationTime] =
-    Clock[F].applicative.map(Clock[F].monotonic)(now => OperationTime(epoch, now - monotonic))
+    Clock[F].applicative.map2(Clock[F].realTime, Clock[F].monotonic) { (end, now) =>
+      OperationTime(epoch, end, now - monotonic)
+    }
 }
 
 private[otel4s] object OperationStart {
@@ -34,10 +36,10 @@ private[otel4s] object OperationStart {
     Clock[F].applicative.map2(Clock[F].realTime, Clock[F].monotonic)(OperationStart.apply)
 }
 
-/** End time is derived from monotonic elapsed time, so wall-clock corrections do not change operation duration. */
-private[otel4s] final case class OperationTime(start: FiniteDuration, elapsed: FiniteDuration) {
-  def end: FiniteDuration = start + elapsed
-}
+/** Wall-clock span boundaries and monotonic elapsed time, frozen before recording either signal. Wall-clock corrections
+  * can change the span duration without affecting the metric duration.
+  */
+private[otel4s] final case class OperationTime(start: FiniteDuration, end: FiniteDuration, elapsed: FiniteDuration)
 
 /** The business outcome, successful result (when available), and timing frozen before signal recording starts. */
 private[otel4s] final case class OperationCompletion[A](

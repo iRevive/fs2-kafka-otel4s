@@ -72,7 +72,7 @@ final class TraceOperationSuite extends KafkaTracingTestSupport {
       implicit val cm: ContextManager[IO] = kit.contextManager
       for {
         now <- Ref.of[IO, FiniteDuration](10.seconds)
-        temporal = TestTemporal(IO.pure(100.seconds), now.get)
+        temporal = TestTemporal(now.get.map(_ + 90.seconds), now.get)
         tracer <- kit.tracerProvider.get("test")
         result <- {
           val updates: SpanFinalizer.Strategy = { case outcome: Resource.ExitCase.Errored =>
