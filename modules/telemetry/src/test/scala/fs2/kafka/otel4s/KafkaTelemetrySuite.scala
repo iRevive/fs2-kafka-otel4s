@@ -32,6 +32,125 @@ import scala.concurrent.duration._
 
 @scala.annotation.nowarn("msg=method withSerializers in trait InstrumentedKafkaProducer is deprecated")
 final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
+  for {
+    tracing <- List(true, false)
+    metrics <- List(true, false)
+    signal <- List("tracing", "metrics", "combined")
+  } {
+    test(s"explicit operations select their signals: $signal tracing=$tracing metrics=$metrics") {
+      OtelJavaTestkit
+        .inMemory[IO](
+          _.addTextMapPropagators(io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator.getInstance())
+        )
+        .use { kit =>
+          implicit val tp: TracerProvider[IO] = if (tracing) kit.tracerProvider else null
+          implicit val mp: MeterProvider[IO] = if (metrics) kit.meterProvider else null
+          implicit val cm: ContextManager[IO] = kit.contextManager
+          val traceExpected = tracing && signal != "metrics"
+          val metricsExpected = metrics && signal != "tracing"
+          val metadataAccess = IO.raiseError[Nothing](new IllegalStateException("unexpected tracing metadata lookup"))
+          val record = ConsumerRecord("orders", 0, 1L, "key", "value")
+          val records = ProducerRecords.one(ProducerRecord("orders", "key", "value"))
+          val offsets = Map(
+            new org.apache.kafka.common.TopicPartition("orders", 0) ->
+              new org.apache.kafka.clients.consumer.OffsetAndMetadata(2L)
+          )
+          for {
+            calls <- Ref.of[IO, Int](0)
+            producerReads <- Ref.of[IO, Int](0)
+            consumerReads <- Ref.of[IO, Int](0)
+            producerMetadata = new ProducerMetadata.Provider[IO] {
+              def get: IO[ProducerMetadata] =
+                if (traceExpected) producerReads.update(_ + 1).as(ProducerMetadata(Some("publisher")))
+                else metadataAccess
+            }
+            consumerMetadata = new ConsumerMetadata.Provider[IO] {
+              def get: IO[ConsumerMetadata] =
+                if (traceExpected || (signal == "combined" && metrics))
+                  consumerReads.update(_ + 1).as(ConsumerMetadata(Some("reader"), Some("workers")))
+                else metadataAccess
+            }
+            configured = (if (tracing) KafkaTelemetry.Config.default else KafkaTelemetry.Config.default.withoutTracing)
+            config = if (metrics) configured else configured.withoutMetrics
+            telemetry <- KafkaTelemetry.create[IO](config, IO.raiseError[Unit](_))
+            producer <- StubKafkaProducer.recorder[String, String]()
+            _ <- signal match {
+              case "tracing" =>
+                val consumer = telemetry.consumerSpans(consumerMetadata)
+                consumer.receive(fs2.Chunk.singleton(record))(calls.update(_ + 1)) *>
+                  consumer.process(record)(calls.update(_ + 1)) *>
+                  consumer.commitOffsets(offsets)(calls.update(_ + 1)) *>
+                  telemetry.producerSpans(producerMetadata).produce(records)(producer.produce).flatten.void
+              case "metrics" =>
+                // Metrics-only accessors must work without key rendering evidence.
+                final class OpaqueKey
+                val opaque = new OpaqueKey
+                val consumer = telemetry.consumerMetrics(Some("workers"))
+                val opaqueRecord = ConsumerRecord("orders", 0, 1L, opaque, "value")
+                for {
+                  raw <- StubKafkaProducer.recorder[OpaqueKey, String]()
+                  _ <- consumer.receive(fs2.Chunk.singleton(opaqueRecord))(calls.update(_ + 1))
+                  _ <- consumer.process(opaqueRecord)(calls.update(_ + 1))
+                  _ <- consumer.commitOffsets(offsets)(calls.update(_ + 1))
+                  _ <- telemetry.producerMetrics
+                    .produce(ProducerRecords.one(ProducerRecord("orders", opaque, "value")))(raw.produce)
+                    .flatten
+                  sent <- raw.getCaptured
+                  _ = assertEquals(sent.head.get.headers.toChain.isEmpty, true)
+                } yield ()
+              case _ =>
+                // Combined metrics need group metadata even when tracing is disabled.
+                val consumer = telemetry.consumerTelemetry(consumerMetadata)
+                consumer.receive(fs2.Chunk.singleton(record))(calls.update(_ + 1)) *>
+                  consumer.process(record)(calls.update(_ + 1)) *>
+                  consumer.commitOffsets(offsets)(calls.update(_ + 1)) *>
+                  telemetry.producerTelemetry(producerMetadata).produce(records)(producer.produce).flatten.void
+            }
+            count <- calls.get
+            producerLookups <- producerReads.get
+            consumerLookups <- consumerReads.get
+            sent <- producer.getCaptured
+            spans <- kit.finishedSpans
+            measurements <- kit.collectMetrics
+          } yield {
+            assertEquals(count, 3)
+            assertEquals(producerLookups, if (traceExpected) 1 else 0)
+            assertEquals(consumerLookups, if (traceExpected || (signal == "combined" && metrics)) 3 else 0)
+            if (signal != "metrics") assertEquals(sent.head.get.headers.toChain.nonEmpty, traceExpected)
+            assertExpected(
+              spans,
+              if (traceExpected)
+                TraceForestExpectation.unordered(
+                  root(SpanExpectation.client("poll orders")),
+                  root(SpanExpectation.consumer("process orders")),
+                  root(SpanExpectation.client("commit orders")),
+                  root(SpanExpectation.producer("send orders"))
+                )
+              else TraceForestExpectation.empty
+            )
+            val expected =
+              if (metricsExpected)
+                List(
+                  MetricExpectation
+                    .histogram("messaging.process.duration")
+                    .exactlyPoints(PointExpectation.histogram.count(1)),
+                  MetricExpectation
+                    .histogram("messaging.client.operation.duration")
+                    .exactlyPoints(PointExpectation.histogram.count(1), PointExpectation.histogram.count(1)),
+                  MetricExpectation
+                    .sum[Long]("messaging.client.consumed.messages")
+                    .exactlyPoints(PointExpectation.numeric(1L)),
+                  MetricExpectation
+                    .sum[Long]("messaging.client.sent.messages")
+                    .exactlyPoints(PointExpectation.numeric(1L))
+                )
+              else Nil
+            assertEquals(MetricExpectations.checkAll(measurements, expected), Right(()))
+          }
+        }
+    }
+  }
+
   for (tracing <- List(true, false)) {
     test(s"inherited tracing helpers respect signal enablement: tracing=$tracing") {
       OtelJavaTestkit.inMemory[IO]().use { kit =>

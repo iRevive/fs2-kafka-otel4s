@@ -23,13 +23,9 @@ import cats.syntax.all._
 import fs2.{Chunk, Pipe}
 import fs2.kafka.{CommittableConsumerRecord, CommittableOffset, CommittableOffsetBatch, ConsumerRecord}
 import fs2.kafka.otel4s.internal._
-import fs2.kafka.otel4s.trace.instances._
-import fs2.kafka.otel4s.trace.internal.{Semconv, TraceOperation}
+import fs2.kafka.otel4s.trace.internal.ConsumerTracing
 import org.apache.kafka.clients.consumer.OffsetAndMetadata
 import org.apache.kafka.common.TopicPartition
-import org.typelevel.otel4s.Attributes
-import org.typelevel.otel4s.context.ContextManager
-import org.typelevel.otel4s.trace.{SpanBuilder, SpanContext, SpanKind, Tracer}
 
 import scala.concurrent.duration.FiniteDuration
 
@@ -222,12 +218,10 @@ object ConsumerSpans {
 
   }
 
-  private[trace] def apply[F[_]: Temporal: Tracer: ContextManager](
+  private[trace] def apply[F[_]: Temporal](
       metadata: ConsumerMetadata.Provider[F],
-      config: KafkaTracer.Config,
-      observation: KafkaObservation[F]
-  ): Impl[F] =
-    new Impl(metadata, config, observation)
+      tracing: ConsumerTracing[F]
+  ): Impl[F] = new Impl(metadata, tracing)
 
   private[trace] def noop[F[_]]: ConsumerSpans[F] =
     new Noop
@@ -247,168 +241,50 @@ object ConsumerSpans {
 
   }
 
-  private[trace] final class Impl[F[_]: Temporal: Tracer: ContextManager](
+  private[trace] final class Impl[F[_]: Temporal](
       metadata: ConsumerMetadata.Provider[F],
-      config: KafkaTracer.Config,
-      observation: KafkaObservation[F]
+      tracing: ConsumerTracing[F]
   ) extends ConsumerSpans[F] {
+    private val runner = new KafkaOperationRunner[F](KafkaObservation.noop[F])
 
-    private def execute[A, S <: KafkaTracer.Config.SpanSetup](
-        operation: KafkaOperation,
-        context: => KafkaOperationMetadata,
-        setup: Option[S]
-    )(builder: S => F[SpanBuilder[F]])(fa: F[A]): F[A] = {
-      val trace = setup.traverse { value =>
-        builder(value).map(span => TraceOperation.observer[F, A](span, value.finalizationStrategy))
-      }
-      runner.run(operation, context, trace)(fa)
-    }
-
-    private val runner = new KafkaOperationRunner[F](observation)
-
-    override def receive[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-      if (records.isEmpty) fa
-      else
-        metadata.get.flatMap { resolved =>
-          lazy val context = KafkaRecordMetadata.consumer(records, resolved.groupId)
-          val spanContext =
-            Semconv.receiveSpanContext(records, resolved.clientId, resolved.groupId)
-          val setup = config.receiveSpanSetup(spanContext)
-          runner.delivered(records, resolved.groupId) *>
-            execute(KafkaOperation.Receive, context, setup) { value =>
-              recordTraceContextLinks(records.toList).map { links =>
-                links.foldLeft(
-                  Tracer[F]
-                    .spanBuilder(value.spanName)
-                    .root
-                    .withSpanKind(SpanKind.Client)
-                    .addAttributes(
-                      Semconv.receiveAttributes(spanContext, records) ++ config.constAttributes ++ value.attributes
-                    )
-                ) { case (builder, (ctx, attributes)) =>
-                  builder.addLink(ctx, attributes)
-                }
-              }
-            }(fa)
-        }
-
-    override def receiveCommittable[K: KafkaMessageKey, V, A](records: Chunk[CommittableConsumerRecord[F, K, V]])(
-        fa: F[A]
-    ): F[A] =
-      receive(records.map(_.record))(fa)
+    private def run[A](operation: KafkaOperation, dimensions: Option[String] => KafkaOperationMetadata)(
+        prepare: ConsumerMetadata => F[Option[OperationObserver[F, A]]]
+    )(fa: F[A]): F[A] =
+      metadata.get.flatMap(resolved => runner.run(operation, dimensions(resolved.groupId), prepare(resolved))(fa))
 
     override def process[K: KafkaMessageKey, V, A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] =
-      metadata.get.flatMap { resolved =>
-        val context =
-          Semconv.processSpanContext(record, resolved.clientId, resolved.groupId)
-        val setup = config.processSpanSetup(context)
-        execute(
-          KafkaOperation.Process,
-          KafkaRecordMetadata.consumer(Chunk.singleton(record), resolved.groupId),
-          setup
-        ) { value =>
-          processSpanBuilder(value, record :: Nil).map(
-            _.withSpanKind(SpanKind.Consumer)
-              .addAttributes(
-                Semconv.processAttributes(context, record) ++ config.constAttributes ++ value.attributes
-              )
-          )
-        }(fa)
-      }
-
+      run(KafkaOperation.Process, KafkaRecordMetadata.consumer(Chunk.singleton(record), _))(
+        tracing.process[K, V, A](record, _)
+      )(fa)
+    override def process[K: KafkaMessageKey, V, A](record: CommittableConsumerRecord[F, K, V])(fa: F[A]): F[A] =
+      process(record.record)(fa)
     override def processBatch[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
       if (records.isEmpty) fa
       else
-        metadata.get.flatMap { resolved =>
-          val context =
-            Semconv.batchProcessSpanContext(records, resolved.clientId, resolved.groupId)
-          val setup = config.batchProcessSpanSetup(context)
-          execute(KafkaOperation.Process, KafkaRecordMetadata.consumer(records, resolved.groupId), setup) { value =>
-            processSpanBuilder(value, records.toList).map(
-              _.withSpanKind(SpanKind.Consumer)
-                .addAttributes(
-                  Semconv.batchProcessAttributes(context, records) ++ config.constAttributes ++ value.attributes
-                )
-            )
-          }(fa)
-        }
-
-    override def process[K: KafkaMessageKey, V, A](record: CommittableConsumerRecord[F, K, V])(fa: F[A]): F[A] =
-      process(record.record)(fa)
-
+        run(KafkaOperation.Process, KafkaRecordMetadata.consumer(records, _))(
+          tracing.processBatch[K, V, A](records, _)
+        )(fa)
+    override def receive[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
+      if (records.isEmpty) fa
+      else
+        run(KafkaOperation.Receive, KafkaRecordMetadata.consumer(records, _))(
+          tracing.receive[K, V, A](records, _)
+        )(fa)
+    override def receiveCommittable[K: KafkaMessageKey, V, A](records: Chunk[CommittableConsumerRecord[F, K, V]])(
+        fa: F[A]
+    ): F[A] = receive(records.map(_.record))(fa)
     private[otel4s] def commit[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
       if (records.isEmpty) fa
       else
-        metadata.get.flatMap { resolved =>
-          val context =
-            Semconv.commitSpanContext(records, resolved.clientId, resolved.groupId)
-          val setup = config.commitSpanSetup(context)
-          execute(KafkaOperation.Commit, KafkaRecordMetadata.consumer(records, resolved.groupId), setup) { value =>
-            Temporal[F].pure(
-              Tracer[F]
-                .spanBuilder(value.spanName)
-                .root
-                .withSpanKind(SpanKind.Client)
-                .addAttributes(
-                  Semconv.commitAttributes(context, records) ++ config.constAttributes ++ value.attributes
-                )
-            )
-          }(fa)
-        }
-
+        run(KafkaOperation.Commit, KafkaRecordMetadata.consumer(records, _))(
+          tracing.commit[K, V, A](records, _)
+        )(fa)
     override def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] =
       if (offsets.isEmpty) fa
       else
-        metadata.get.flatMap { resolved =>
-          val context =
-            Semconv.offsetCommitSpanContext(offsets, resolved.clientId, resolved.groupId)
-          val setup = config.commitSpanSetup(context)
-          execute(KafkaOperation.Commit, KafkaRecordMetadata.offsets(offsets, resolved.groupId), setup) { value =>
-            Temporal[F].pure(
-              Tracer[F]
-                .spanBuilder(value.spanName)
-                .root
-                .withSpanKind(SpanKind.Client)
-                .addAttributes(
-                  Semconv.offsetCommitAttributes(context, offsets) ++ config.constAttributes ++ value.attributes
-                )
-            )
-          }(fa)
-        }
-
-    private def processSpanBuilder[K: KafkaMessageKey, V](
-        setup: KafkaTracer.Config.SpanSetup.Process,
-        records: List[ConsumerRecord[K, V]]
-    ): F[SpanBuilder[F]] =
-      for {
-        ambient <- Tracer[F].currentSpanContext
-        links <- recordTraceContextLinks(records)
-      } yield {
-        val linked = links.foldLeft(Tracer[F].spanBuilder(setup.spanName).root) {
-          case (builder, (context, attributes)) =>
-            builder.addLink(context, attributes)
-        }
-        if (setup.relationship == ProcessSpanRelationship.ParentFromRecord && records.size == 1)
-          links.headOption.fold(linked) { case (parent, _) =>
-            val parented = linked.withParent(parent)
-            ambient
-              .filter { context =>
-                context.isValid && (context.traceId != parent.traceId || context.spanId != parent.spanId)
-              }
-              .fold(parented)(context => parented.addLink(context))
-          }
-        else linked
-      }
-
-    private def recordTraceContextLinks[K: KafkaMessageKey, V](
-        records: Iterable[ConsumerRecord[K, V]]
-    ): F[List[(SpanContext, Attributes)]] =
-      records.toList.flatTraverse { record =>
-        Tracer[F]
-          .extractSpanContext(record.headers)
-          .map(_.tupleRight(Semconv.receiveLinkAttributes(record)).toList)
-      }
-
+        run(KafkaOperation.Commit, KafkaRecordMetadata.offsets(offsets, _))(
+          tracing.commitOffsets[A](offsets, _)
+        )(fa)
   }
 
   private def commitBatches[F[_]: Temporal](

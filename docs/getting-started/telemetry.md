@@ -107,6 +107,30 @@ def processWithTelemetry(
 }
 ```
 
+For an explicit operation that needs only one signal, use the same factory's
+`producerSpans(metadata)` / `consumerSpans(metadata)` or
+`producerMetrics` / `consumerMetrics(groupId)` accessors. These respect the existing
+signal configuration and emit only the selected signal. Metrics operations do not
+inject headers or require a key renderer. Disabled accessors still run the supplied
+effects, without telemetry.
+
+```scala mdoc:silent
+def processWithMetricsOnly(
+    telemetry: KafkaTelemetry[IO],
+    record: ConsumerRecord[String, String]
+): IO[Unit] =
+  telemetry.consumerMetrics(Some("orders-workers"))
+    .process(record)(IO.println(record.value))
+
+def processWithTracingOnly(
+    telemetry: KafkaTelemetry[IO],
+    record: ConsumerRecord[String, String]
+): IO[Unit] =
+  telemetry.consumerSpans(
+    ConsumerMetadata.Provider.constant[IO](ConsumerMetadata(Some("orders-reader"), Some("orders-workers")))
+  ).process(record)(IO.println(record.value))
+```
+
 `ProducerTelemetry` exposes `produce` and the explicit `recordSendAttempt` hook.
 `produce` counts records after successful outer submission, without awaiting acknowledgment;
 failed/canceled submissions omit unknown partial sends. The explicit hook is additive,

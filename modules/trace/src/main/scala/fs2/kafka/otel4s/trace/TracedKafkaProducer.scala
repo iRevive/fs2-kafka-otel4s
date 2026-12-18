@@ -23,8 +23,7 @@ import cats.effect.{Resource, Temporal}
 import fs2.kafka._
 import org.apache.kafka.clients.consumer.{ConsumerGroupMetadata, OffsetAndMetadata}
 import org.apache.kafka.common.{Metric, MetricName, PartitionInfo, TopicPartition}
-import org.typelevel.otel4s.context.ContextManager
-import org.typelevel.otel4s.trace._
+import fs2.kafka.otel4s.trace.internal.KafkaTracing
 
 /** A tracing handle bound to a specific [[fs2.kafka.KafkaProducer]].
   *
@@ -144,17 +143,16 @@ object TracedKafkaProducer {
   ): TracedKafkaProducer[F, K, V] =
     new Noop[F, K, V](underlying)
 
-  final private[otel4s] class Impl[F[_]: Temporal: Tracer: ContextManager, K: KafkaMessageKey, V](
+  final private[otel4s] class Impl[F[_]: Temporal, K: KafkaMessageKey, V](
       underlying: KafkaProducer.WithSettings[F, K, V],
-      config: KafkaTracer.Config,
+      tracing: KafkaTracing[F],
       observation: KafkaObservation[F],
   ) extends TracedKafkaProducer[F, K, V]
       with KafkaProducerBinding {
 
     override val spans: ProducerSpans.Impl[F] =
       ProducerSpans[F](
-        ProducerMetadata.Provider.fromProducer(underlying),
-        config,
+        tracing.producer(ProducerMetadata.Provider.fromProducer(underlying)),
         observation
       )
 
@@ -206,7 +204,7 @@ object TracedKafkaProducer {
       import KafkaMessageKey.Noop._
       new Impl[F, K2, V2](
         underlying.withSerializers(keySerializer, valueSerializer),
-        config,
+        tracing,
         observation
       )
     }
@@ -217,7 +215,7 @@ object TracedKafkaProducer {
     ): TracedKafkaProducer[F, K2, V2] =
       new Impl[F, K2, V2](
         underlying.withSerializers(keySerializer, valueSerializer),
-        config,
+        tracing,
         observation
       )
 

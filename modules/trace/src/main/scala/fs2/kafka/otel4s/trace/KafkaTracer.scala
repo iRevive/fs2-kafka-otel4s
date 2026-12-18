@@ -22,7 +22,8 @@ import cats.syntax.semigroup._
 import fs2.kafka.{KafkaConsumer, KafkaProducer}
 import org.typelevel.otel4s.semconv.attributes.{ErrorAttributes, ServerAttributes}
 import org.typelevel.otel4s.context.ContextManager
-import org.typelevel.otel4s.trace.{SpanFinalizer, StatusCode, Tracer, TracerProvider}
+import org.typelevel.otel4s.trace.{SpanFinalizer, StatusCode, TracerProvider}
+import fs2.kafka.otel4s.trace.internal.KafkaTracing
 import fs2.kafka.otel4s.internal.{KafkaObservation, OperationOutcome}
 import org.typelevel.otel4s.{Attribute, Attributes}
 
@@ -461,16 +462,9 @@ object KafkaTracer {
   def create[F[_]: Temporal: TracerProvider: ContextManager](
       config: Config
   ): F[KafkaTracer[F]] =
-    instrumented(config, KafkaObservation.noop[F])
+    KafkaTracing.create[F](config).map(fromTracing[F])
 
-  private[otel4s] def instrumented[F[_]: Temporal: TracerProvider: ContextManager](
-      config: Config,
-      observation: KafkaObservation[F]
-  ): F[KafkaTracer[F]] =
-    TracerProvider[F].tracer(config.tracerName).withVersion(BuildInfo.version).get.map { tracer =>
-      implicit val t: Tracer[F] = tracer
-      new Impl[F](config, observation)
-    }
+  private[otel4s] def fromTracing[F[_]: Temporal](tracing: KafkaTracing[F]): KafkaTracer[F] = new Impl(tracing)
 
   /** Creates a library-managed [[KafkaTracer]] from the implicit otel4s [[org.typelevel.otel4s.trace.TracerProvider]].
     *
@@ -487,18 +481,15 @@ object KafkaTracer {
   ): Resource[F, KafkaTracer[F]] =
     Resource.eval(create(config))
 
-  final private class Impl[F[_]: Temporal: Tracer: ContextManager](
-      config: Config,
-      observation: KafkaObservation[F]
-  ) extends KafkaTracer[F] {
+  final private class Impl[F[_]: Temporal](tracing: KafkaTracing[F]) extends KafkaTracer[F] {
 
     override def producer[K: KafkaMessageKey, V](
         producer: KafkaProducer.WithSettings[F, K, V]
     ): TracedKafkaProducer[F, K, V] =
       new TracedKafkaProducer.Impl[F, K, V](
         producer,
-        config,
-        observation
+        tracing,
+        KafkaObservation.noop[F]
       )
 
     override def consumer[K: KafkaMessageKey, V](
@@ -506,15 +497,14 @@ object KafkaTracer {
     ): TracedKafkaConsumer[F, K, V] =
       new TracedKafkaConsumer.Impl[F, K, V](
         consumer,
-        config,
-        observation
+        tracing
       )
 
     override def producerSpans(metadata: ProducerMetadata.Provider[F]): ProducerSpans[F] =
-      ProducerSpans[F](metadata, config, observation)
+      ProducerSpans[F](tracing.producer(metadata), KafkaObservation.noop[F])
 
     override def consumerSpans(metadata: ConsumerMetadata.Provider[F]): ConsumerSpans[F] =
-      ConsumerSpans[F](metadata, config, observation)
+      ConsumerSpans[F](metadata, tracing.consumer)
 
   }
 

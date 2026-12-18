@@ -40,7 +40,7 @@ sealed trait ConsumerMetrics[F[_]] {
 }
 
 object ConsumerMetrics {
-  private[metrics] def create[F[_]: Temporal](
+  private[otel4s] def create[F[_]: Temporal](
       observation: KafkaObservation[F],
       groupId: Option[String]
   ): ConsumerMetrics[F] =

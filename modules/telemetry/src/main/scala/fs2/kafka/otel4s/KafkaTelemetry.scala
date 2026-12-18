@@ -22,6 +22,10 @@ import fs2.Chunk
 import fs2.kafka._
 import fs2.kafka.otel4s.internal.{
   KafkaObservation,
+  KafkaOperationRunner,
+  KafkaOperationMetadata,
+  KafkaRecordMetadata,
+  OperationObserver,
   KafkaConsumerOperations,
   KafkaProducerBinding,
   KafkaProducerClient,
@@ -29,8 +33,9 @@ import fs2.kafka.otel4s.internal.{
 }
 import org.apache.kafka.common.TopicPartition
 import org.apache.kafka.clients.consumer.OffsetAndMetadata
-import fs2.kafka.otel4s.metrics.KafkaMetrics
+import fs2.kafka.otel4s.metrics.{ConsumerMetrics, KafkaMetrics, ProducerMetrics}
 import fs2.kafka.otel4s.trace._
+import fs2.kafka.otel4s.trace.internal.{ConsumerTracing, KafkaTracing}
 import org.typelevel.otel4s.context.ContextManager
 import org.typelevel.otel4s.metrics.MeterProvider
 import org.typelevel.otel4s.trace.TracerProvider
@@ -42,6 +47,18 @@ import org.typelevel.otel4s.trace.TracerProvider
 sealed trait KafkaTelemetry[F[_]] {
   def producer[K: KafkaMessageKey, V](producer: KafkaProducer.WithSettings[F, K, V]): InstrumentedKafkaProducer[F, K, V]
   def consumer[K: KafkaMessageKey, V](consumer: KafkaConsumer[F, K, V]): InstrumentedKafkaConsumer[F, K, V]
+
+  /** Tracing-only producer operations. Disabled tracing passes effects through without metadata lookup. */
+  def producerSpans(metadata: ProducerMetadata.Provider[F]): ProducerSpans[F]
+
+  /** Tracing-only consumer operations. Disabled tracing passes effects through without metadata lookup. */
+  def consumerSpans(metadata: ConsumerMetadata.Provider[F]): ConsumerSpans[F]
+
+  /** Metrics-only producer operations, without tracing or header propagation. */
+  def producerMetrics: ProducerMetrics[F]
+
+  /** Metrics-only consumer operations bound to the supplied group, without tracing metadata lookup. */
+  def consumerMetrics(groupId: Option[String]): ConsumerMetrics[F]
 
   /** Low-level producer operations using explicit tracing metadata and the shared signal lifecycle. */
   def producerTelemetry(metadata: ProducerMetadata.Provider[F]): ProducerTelemetry[F]
@@ -94,10 +111,8 @@ object KafkaTelemetry {
       config.metrics.map(c => config.server.fold(c) { case (address, port) => c.withServerAddress(address, port) })
     for {
       metricHandle <- metrics.traverse(c => KafkaMetrics.create[F](c, reportError))
-      tracer <- tracing.traverse(c =>
-        KafkaTracer.instrumented[F](c, metricHandle.fold(KafkaObservation.noop[F])(_.observation))
-      )
-    } yield new Impl(tracer, metricHandle)
+      tracingHandle <- tracing.traverse(KafkaTracing.create[F])
+    } yield new Impl(tracingHandle, metricHandle)
   }
 
   def resource[F[_]: Temporal: TracerProvider: MeterProvider: ContextManager](
@@ -105,17 +120,29 @@ object KafkaTelemetry {
       reportError: Throwable => F[Unit]
   ): Resource[F, KafkaTelemetry[F]] = Resource.eval(create(config, reportError))
 
-  private final class Impl[F[_]: Concurrent](
-      tracer: Option[KafkaTracer[F]],
+  private final class Impl[F[_]: Temporal](
+      tracing: Option[KafkaTracing[F]],
       metrics: Option[KafkaMetrics[F]]
   ) extends KafkaTelemetry[F] {
+    private val tracer = tracing.fold(KafkaTracer.noop[F])(KafkaTracer.fromTracing[F])
+    private val observation = metrics.fold(KafkaObservation.noop[F])(_.observation)
+    private val runner = new KafkaOperationRunner[F](observation)
+
+    def producerSpans(metadata: ProducerMetadata.Provider[F]): ProducerSpans[F] = tracer.producerSpans(metadata)
+    def consumerSpans(metadata: ConsumerMetadata.Provider[F]): ConsumerSpans[F] = tracer.consumerSpans(metadata)
+    def producerMetrics: ProducerMetrics[F] =
+      metrics
+        .fold(ProducerMetrics.create[F](KafkaObservation.noop[F], (_, _, _) => Temporal[F].unit))(_.producerMetrics)
+    def consumerMetrics(groupId: Option[String]): ConsumerMetrics[F] =
+      metrics.fold(ConsumerMetrics.create[F](KafkaObservation.noop[F], groupId))(_.consumerMetrics(groupId))
+
     def producer[K: KafkaMessageKey, V](
         producer: KafkaProducer.WithSettings[F, K, V]
     ): InstrumentedKafkaProducer[F, K, V] = {
       KafkaProducerClient.requireRaw(producer)
-      val traced = tracer.fold(
+      val traced = tracing.fold(
         TracedKafkaProducer.noop(metrics.fold(producer)(_.producer(producer)))
-      )(_.producer(producer))
+      )(value => new TracedKafkaProducer.Impl(producer, value, observation))
       new InstrumentedKafkaProducer[F, K, V] with KafkaProducerBinding {
         val underlying: KafkaProducer.WithSettings[F, K, V] = producer
         val spans: ProducerSpans[F] = traced.spans
@@ -152,20 +179,20 @@ object KafkaTelemetry {
     }
     def consumer[K: KafkaMessageKey, V](consumer: KafkaConsumer[F, K, V]): InstrumentedKafkaConsumer[F, K, V] = {
       val metadata =
-        if (tracer.isDefined) ConsumerMetadata.Provider.fromConsumer(consumer)
+        if (tracing.isDefined) ConsumerMetadata.Provider.fromConsumer(consumer)
         else ConsumerMetadata.Provider.constant[F](ConsumerMetadata(None, consumer.settings.properties.get("group.id")))
       InstrumentedKafkaConsumer.create(consumer, consumerTelemetry(metadata).bind[K, V])
     }
 
     def producerTelemetry(metadata: ProducerMetadata.Provider[F]): ProducerTelemetry[F] = {
-      val spans = tracer.map(_.producerSpans(metadata))
+      val prepared = tracing.map(_.producer(metadata))
       val measured = metrics.map(_.producerMetrics)
       new ProducerTelemetry[F] {
         def produce[K: KafkaMessageKey, V](records: ProducerRecords[K, V])(
             send: ProducerRecords[K, V] => F[F[ProducerResult[K, V]]]
         ): F[F[ProducerResult[K, V]]] =
-          spans match {
-            case Some(value) => value.produce(records)(send)
+          prepared match {
+            case Some(value) => runner.send(records, value.prepare(records))(send)
             case None        => measured.fold(send(records))(_.produce(records)(send))
           }
         def recordSendAttempt(topic: String, partition: Option[Int], error: Option[Throwable]): F[Unit] =
@@ -174,32 +201,60 @@ object KafkaTelemetry {
     }
 
     def consumerTelemetry(metadata: ConsumerMetadata.Provider[F]): ConsumerTelemetry[F] = {
-      val spans = tracer.map(_.consumerSpans(metadata))
+      val prepared = tracing.map(_.consumer)
       new ConsumerTelemetry[F] {
-        private def measured[A](operation: KafkaOperation, empty: Boolean)(fa: F[A])(
-            run: fs2.kafka.otel4s.metrics.ConsumerMetrics[F] => F[A]
-        ): F[A] =
-          if (empty) fa
-          else
-            metrics
-              .filter(_.observesConsumer(operation))
-              .fold(fa)(value => metadata.get.flatMap(m => run(value.consumerMetrics(m.groupId))))
+        private def measured[A](operation: KafkaOperation)(fa: F[A])(run: ConsumerMetrics[F] => F[A]): F[A] =
+          metrics
+            .filter(_.observesConsumer(operation))
+            .fold(fa)(value => metadata.get.flatMap(m => run(value.consumerMetrics(m.groupId))))
+
+        private def run[A](operation: KafkaOperation, dimensions: Option[String] => KafkaOperationMetadata)(
+            prepare: (ConsumerTracing[F], ConsumerMetadata) => F[Option[OperationObserver[F, A]]]
+        )(fa: F[A])(measure: ConsumerMetrics[F] => F[A]): F[A] =
+          prepared match {
+            case Some(value) =>
+              metadata.get.flatMap { resolved =>
+                runner.run(operation, dimensions(resolved.groupId), prepare(value, resolved))(fa)
+              }
+            case None => measured(operation)(fa)(measure)
+          }
 
         def process[K: KafkaMessageKey, V, A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] =
-          spans.fold(measured(KafkaOperation.Process, false)(fa)(_.process(record)(fa)))(_.process(record)(fa))
+          run(KafkaOperation.Process, KafkaRecordMetadata.consumer(Chunk.singleton(record), _))((value, resolved) =>
+            value.process[K, V, A](record, resolved)
+          )(fa)(_.process(record)(fa))
         def processBatch[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-          spans.fold(measured(KafkaOperation.Process, records.isEmpty)(fa)(_.processBatch(records)(fa)))(
-            _.processBatch(records)(fa)
-          )
+          if (records.isEmpty) fa
+          else
+            run(KafkaOperation.Process, KafkaRecordMetadata.consumer(records, _))((value, resolved) =>
+              value.processBatch[K, V, A](records, resolved)
+            )(fa)(_.processBatch(records)(fa))
         def receive[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-          spans
-            .fold(measured(KafkaOperation.Receive, records.isEmpty)(fa)(_.receive(records)(fa)))(_.receive(records)(fa))
+          if (records.isEmpty) fa
+          else
+            prepared match {
+              case Some(value) =>
+                metadata.get.flatMap { resolved =>
+                  val trace = value.receive[K, V, A](records, resolved)
+                  runner.delivered(records, resolved.groupId) *>
+                    runner.run(KafkaOperation.Receive, KafkaRecordMetadata.consumer(records, resolved.groupId), trace)(
+                      fa
+                    )
+                }
+              case None => measured(KafkaOperation.Receive)(fa)(_.receive(records)(fa))
+            }
         def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] =
-          spans.fold(measured(KafkaOperation.Commit, offsets.isEmpty)(fa)(_.commitOffsets(offsets)(fa)))(
-            _.commitOffsets(offsets)(fa)
-          )
+          if (offsets.isEmpty) fa
+          else
+            run(KafkaOperation.Commit, KafkaRecordMetadata.offsets(offsets, _))((value, resolved) =>
+              value.commitOffsets[A](offsets, resolved)
+            )(fa)(_.commitOffsets(offsets)(fa))
         private[otel4s] def commit[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-          spans.fold(measured(KafkaOperation.Commit, records.isEmpty)(fa)(_.commit(records)(fa)))(_.commit(records)(fa))
+          if (records.isEmpty) fa
+          else
+            run(KafkaOperation.Commit, KafkaRecordMetadata.consumer(records, _))((value, resolved) =>
+              value.commit[K, V, A](records, resolved)
+            )(fa)(_.commit(records)(fa))
       }
     }
 

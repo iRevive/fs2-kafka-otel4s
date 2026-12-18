@@ -133,6 +133,14 @@ The same two-level API is available for other signals:
 | `KafkaMetrics` | `producerMetrics` | `consumerMetrics(groupId)` | `producer(raw)`, `consumer(raw)` |
 | `KafkaTelemetry` | `producerTelemetry(metadata)` | `consumerTelemetry(metadata)` | `producer(raw)`, `consumer(raw)` |
 
+`KafkaTelemetry` also exposes `producerSpans(metadata)` / `consumerSpans(metadata)`
+for tracing alone and `producerMetrics` / `consumerMetrics(groupId)` for metrics
+alone. Each accessor respects its signal's configuration: a disabled signal passes
+business effects through without recording it or enabling the other signal.
+Tracing-only operations do not record metrics; metrics-only operations do not create
+spans or inject headers and require no key renderer. Use the `*Telemetry` operations
+when both signals should observe the same operation through one lifecycle.
+
 Metrics-only handles require no tracer, context manager, key renderer, or tracing
 metadata provider. Combined handles accept the existing `ProducerMetadata.Provider`
 and `ConsumerMetadata.Provider` for tracing. Client bindings derive this metadata

@@ -38,7 +38,7 @@ sealed trait ProducerMetrics[F[_]] {
 }
 
 object ProducerMetrics {
-  private[metrics] def create[F[_]: Temporal](
+  private[otel4s] def create[F[_]: Temporal](
       observation: KafkaObservation[F],
       attempted: (String, Option[Int], Option[Throwable]) => F[Unit]
   ): ProducerMetrics[F] = new ProducerMetrics[F] {
