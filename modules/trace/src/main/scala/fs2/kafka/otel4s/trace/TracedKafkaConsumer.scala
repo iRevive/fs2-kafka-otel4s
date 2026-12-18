@@ -17,7 +17,7 @@
 package fs2.kafka.otel4s.trace
 
 import cats.effect.{Concurrent, Temporal}
-import fs2.kafka.otel4s.internal.{KafkaConsumerClient, KafkaConsumerOperations}
+import fs2.kafka.otel4s.internal.KafkaConsumerClient
 import cats.syntax.all._
 import fs2.{Chunk, Stream}
 import fs2.kafka.consumer.KafkaConsumeChunk.CommitNow
@@ -221,24 +221,13 @@ object TracedKafkaConsumer {
       tracing: KafkaTracing[F]
   ) extends TracedKafkaConsumer[F, K, V] {
 
-    private val spanCore =
+    override val spans: ConsumerSpans[F] =
       ConsumerSpans[F](
         ConsumerMetadata.Provider.fromConsumer(underlying),
         tracing.consumer
       )
 
-    override val spans: ConsumerSpans[F] = spanCore
-
-    private val operations = new KafkaConsumerOperations[F, K, V] {
-      def process[A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] = spans.process(record)(fa)
-      def processBatch[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = spans.processBatch(records)(fa)
-      def receive[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = spans.receive(records)(fa)
-      def commit[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = spanCore.commit(records)(fa)
-      def commitOffsets[A](
-          offsets: Map[org.apache.kafka.common.TopicPartition, org.apache.kafka.clients.consumer.OffsetAndMetadata]
-      )(fa: F[A]): F[A] = spans.commitOffsets(offsets)(fa)
-    }
-    private val client = new KafkaConsumerClient[F, K, V](underlying, operations)
+    private val client = new KafkaConsumerClient[F, K, V](underlying, spans.bind[K, V])
 
     override def consumeChunkTraced(f: Chunk[ConsumerRecord[K, V]] => F[CommitNow]): F[Nothing] = client.consumeChunk(f)
     override def consumeRecordTraced[A](f: ConsumerRecord[K, V] => F[A]): F[Nothing] = client.consumeRecord(f)

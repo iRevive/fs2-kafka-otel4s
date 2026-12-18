@@ -18,13 +18,10 @@ package fs2.kafka.otel4s.metrics
 
 import cats.effect.{Resource, Temporal}
 import cats.syntax.all._
-import fs2.Chunk
 import fs2.kafka._
 import fs2.kafka.otel4s.InstrumentedKafkaConsumer
 import fs2.kafka.otel4s.internal._
 import fs2.kafka.otel4s.metrics.internal.{MessagingMetrics, MetricDimensionPolicy}
-import org.apache.kafka.common.TopicPartition
-import org.apache.kafka.clients.consumer.OffsetAndMetadata
 import org.typelevel.otel4s.metrics.MeterProvider
 
 /** Metrics-only operation instrumentation. It requires no tracer, context manager, or KafkaMessageKey instance.
@@ -163,22 +160,8 @@ object KafkaMetrics {
           Impl.this.producer(raw.withSerializers(key, value))
       }
 
-    def consumer[K, V](raw: KafkaConsumer[F, K, V]): InstrumentedKafkaConsumer[F, K, V] = {
-      val operations = consumerMetrics(raw.settings.properties.get("group.id"))
-      InstrumentedKafkaConsumer.create(
-        raw,
-        new KafkaConsumerOperations[F, K, V] {
-          def process[A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] = operations.process(record)(fa)
-          def processBatch[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-            operations.processBatch(records)(fa)
-          def receive[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = operations.receive(records)(fa)
-          def commit[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-            operations.commit(records)(fa)
-          def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] =
-            operations.commitOffsets(offsets)(fa)
-        }
-      )
-    }
+    def consumer[K, V](raw: KafkaConsumer[F, K, V]): InstrumentedKafkaConsumer[F, K, V] =
+      InstrumentedKafkaConsumer.create(raw, consumerMetrics(raw.settings.properties.get("group.id")).bind[K, V])
 
     val observation: KafkaObservation[F] = new KafkaObservation[F] {
       def deliveryEnabled: Boolean = config.deliveryEnabled

@@ -188,6 +188,17 @@ sealed trait ConsumerSpans[F[_]] {
 
   private[otel4s] def commit[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A]
 
+  private[otel4s] final def bind[K: KafkaMessageKey, V]: KafkaConsumerOperations[F, K, V] =
+    new KafkaConsumerOperations[F, K, V] {
+      def process[A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] = ConsumerSpans.this.process(record)(fa)
+      def processBatch[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
+        ConsumerSpans.this.processBatch(records)(fa)
+      def receive[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = ConsumerSpans.this.receive(records)(fa)
+      def commit[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = ConsumerSpans.this.commit(records)(fa)
+      def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] =
+        ConsumerSpans.this.commitOffsets(offsets)(fa)
+    }
+
 }
 
 object ConsumerSpans {

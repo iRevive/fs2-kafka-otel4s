@@ -37,6 +37,18 @@ sealed trait ConsumerMetrics[F[_]] {
   def receive[K, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A]
   def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A]
   private[otel4s] def commit[K, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A]
+
+  private[otel4s] final def bind[K, V]: KafkaConsumerOperations[F, K, V] =
+    new KafkaConsumerOperations[F, K, V] {
+      def process[A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] = ConsumerMetrics.this.process(record)(fa)
+      def processBatch[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
+        ConsumerMetrics.this.processBatch(records)(fa)
+      def receive[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = ConsumerMetrics.this.receive(records)(fa)
+      def commit[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = ConsumerMetrics.this.commit(records)(fa)
+      def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] =
+        ConsumerMetrics.this.commitOffsets(offsets)(fa)
+    }
+
 }
 
 object ConsumerMetrics {
