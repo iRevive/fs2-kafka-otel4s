@@ -85,15 +85,7 @@ private[otel4s] final class ConsumerTracing[F[_]: Temporal: Tracer: ContextManag
       resolved: ConsumerMetadata
   ): F[Option[OperationObserver[F, A]]] = {
     val context = Semconv.commitSpanContext(records, resolved.clientId, resolved.groupId)
-    prepare[A, KafkaTracer.Config.SpanSetup.Commit](config.commitSpanSetup(context)) { value =>
-      Temporal[F].pure(
-        Tracer[F]
-          .spanBuilder(value.spanName)
-          .root
-          .withSpanKind(SpanKind.Client)
-          .addAttributes(Semconv.commitAttributes(context, records) ++ config.constAttributes ++ value.attributes)
-      )
-    }
+    commitWithContext(context, Semconv.commitAttributes(context, records))
   }
 
   def commitOffsets[A](
@@ -101,16 +93,22 @@ private[otel4s] final class ConsumerTracing[F[_]: Temporal: Tracer: ContextManag
       resolved: ConsumerMetadata
   ): F[Option[OperationObserver[F, A]]] = {
     val context = Semconv.offsetCommitSpanContext(offsets, resolved.clientId, resolved.groupId)
+    commitWithContext(context, Semconv.offsetCommitAttributes(context, offsets))
+  }
+
+  private def commitWithContext[A](
+      context: CommitSpanContext,
+      attributes: => Attributes
+  ): F[Option[OperationObserver[F, A]]] =
     prepare[A, KafkaTracer.Config.SpanSetup.Commit](config.commitSpanSetup(context)) { value =>
       Temporal[F].pure(
         Tracer[F]
           .spanBuilder(value.spanName)
           .root
           .withSpanKind(SpanKind.Client)
-          .addAttributes(Semconv.offsetCommitAttributes(context, offsets) ++ config.constAttributes ++ value.attributes)
+          .addAttributes(attributes ++ config.constAttributes ++ value.attributes)
       )
     }
-  }
 
   private def processSpanBuilder[K: KafkaMessageKey, V](
       setup: KafkaTracer.Config.SpanSetup.Process,
