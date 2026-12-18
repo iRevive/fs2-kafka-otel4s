@@ -21,7 +21,7 @@ import cats.syntax.all._
 import fs2.kafka._
 import fs2.kafka.otel4s.InstrumentedKafkaConsumer
 import fs2.kafka.otel4s.internal._
-import fs2.kafka.otel4s.metrics.internal.{MessagingMetrics, MetricDimensionPolicy}
+import fs2.kafka.otel4s.metrics.internal.{KafkaMetricObservation, MessagingMetrics}
 import org.typelevel.otel4s.metrics.MeterProvider
 
 /** Metrics-only operation instrumentation. It requires no tracer, context manager, or KafkaMessageKey instance.
@@ -129,7 +129,7 @@ object KafkaMetrics {
       .withVersion(BuildInfo.version)
       .get
       .flatMap(meter => MessagingMetrics.create(meter, config.reportError))
-      .map(new Impl[F](_, config))
+      .map(metrics => new Impl[F](new KafkaMetricObservation[F](metrics, config)))
 
   def resource[F[_]: Temporal: MeterProvider](
       config: Config[F]
@@ -137,11 +137,8 @@ object KafkaMetrics {
     Resource.eval(create(config))
 
   private final class Impl[F[_]: Temporal](
-      metrics: MessagingMetrics[F],
-      config: Config[F]
+      val observation: KafkaMetricObservation[F]
   ) extends KafkaMetrics[F] {
-    private val dimensionPolicy = new MetricDimensionPolicy(config)
-
     def producer[K, V](raw: KafkaProducer.WithSettings[F, K, V]): KafkaProducer.WithSettings[F, K, V] =
       new KafkaProducerDelegate[F, K, V](raw) with KafkaProducerBinding {
         private val client =
@@ -163,48 +160,8 @@ object KafkaMetrics {
     def consumer[K, V](raw: KafkaConsumer[F, K, V]): InstrumentedKafkaConsumer[F, K, V] =
       InstrumentedKafkaConsumer.create(raw, consumerMetrics(raw.settings.properties.get("group.id")).bind[K, V])
 
-    val observation: KafkaObservation[F] = new KafkaObservation[F] {
-      def deliveryEnabled: Boolean = config.deliveryEnabled
-      def durationEnabled(operation: KafkaOperation): Boolean = operation match {
-        case KafkaOperation.Process => config.processEnabled
-        case KafkaOperation.Send    => config.sendEnabled
-        case KafkaOperation.Commit  => config.commitEnabled
-        case KafkaOperation.Receive => false // Delivery events are not poll-duration measurements.
-      }
-      def observer[A](
-          operation: KafkaOperation,
-          metadata: => KafkaOperationMetadata,
-          resultMetadata: A => KafkaOperationMetadata
-      ): OperationObserver[F, A] =
-        if (!durationEnabled(operation)) KafkaObservation.noop[F].observer[A](operation, metadata, resultMetadata)
-        else
-          metrics.observer[A](
-            operation,
-            completion => dimensionPolicy.project(completion.result.fold(metadata)(resultMetadata))
-          )
-      def delivered(counts: => Map[KafkaDestination, Long], group: Option[String]): F[Unit] =
-        if (!deliveryEnabled) Temporal[F].unit
-        else
-          counts.toList.traverse_ { case (destination, count) =>
-            metrics.delivered(dimensionPolicy.project(KafkaOperationMetadata(Set(destination), group)), count)
-          }
-      def submitted(counts: => Map[KafkaDestination, Long]): F[Unit] =
-        if (!config.attemptsEnabled) Temporal[F].unit
-        else
-          counts.toList.traverse_ { case (destination, count) =>
-            metrics.submitted(dimensionPolicy.project(KafkaOperationMetadata(Set(destination))), count)
-          }
-    }
-
-    lazy val producerMetrics: ProducerMetrics[F] = ProducerMetrics.create(observation, recordSendAttempt)
+    lazy val producerMetrics: ProducerMetrics[F] = ProducerMetrics.create(observation, observation.recordSendAttempt)
     def consumerMetrics(groupId: Option[String]): ConsumerMetrics[F] = ConsumerMetrics.create(observation, groupId)
 
-    private def recordSendAttempt(topic: String, partition: Option[Int], error: Option[Throwable]): F[Unit] =
-      if (!config.attemptsEnabled) Temporal[F].unit
-      else
-        metrics.sent(
-          dimensionPolicy.project(KafkaOperationMetadata(Set(KafkaDestination(topic, partition.map(_.toString))))),
-          error
-        )
   }
 }
