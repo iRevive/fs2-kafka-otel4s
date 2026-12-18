@@ -3,8 +3,8 @@
 Choose tracing options, inspect the spans, and copy the Scala example.
 Disabling spans keeps processing and commits enabled.
 
-Choose one or three messages in one partition. There is no active application span; the consume helpers keep a
-receive span active while processing when receive tracing is enabled.
+Choose one or three messages in one partition. There is no active application span; the consume helpers end the
+receive span before processing when receive tracing is enabled.
 
 ## Configure your consumer
 
@@ -80,7 +80,7 @@ For shared tracing options, see [Configuration](../getting-started/configuration
 | `consumeChunkTraced` | Once per chunk | One for the entire chunk | After the chunk handler succeeds |
 | `recordsTraced` | Once per record | One per record | You choose a downstream commit pipe |
 
-The consume helpers keep receive open during processing, then commit after it ends.
+The consume helpers end receive before processing and commit after successful processing.
 A failed or canceled handler skips the commit. With `recordsTraced`, receive ends before processing.
 
 The stream example uses `consumer.spans.commitBatchWithin` for traced commits. Disabling commit spans

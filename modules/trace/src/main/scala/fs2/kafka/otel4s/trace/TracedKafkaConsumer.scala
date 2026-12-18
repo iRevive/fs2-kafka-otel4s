@@ -16,13 +16,12 @@
 
 package fs2.kafka.otel4s.trace
 
-import cats.Parallel
 import cats.effect.{Concurrent, Temporal}
-import cats.effect.kernel.instances.spawn
+import fs2.kafka.otel4s.internal.KafkaConsumerClient
 import cats.syntax.all._
 import fs2.{Chunk, Stream}
 import fs2.kafka.consumer.KafkaConsumeChunk.CommitNow
-import fs2.kafka.{CommittableConsumerRecord, CommittableOffsetBatch, ConsumerRecord, KafkaConsumer}
+import fs2.kafka.{CommittableConsumerRecord, ConsumerRecord, KafkaConsumer}
 import fs2.kafka.otel4s.trace.internal.KafkaTracing
 
 /** A consumer-bound tracing handle for `fs2-kafka`.
@@ -57,19 +56,19 @@ trait TracedKafkaConsumer[F[_], K, V] {
     * Input chunk: [m1, m2, m3]
     *
     *                          time -->
-    *                     +--------------------------+--------+
-    * handler             | handleChunk([m1,m2,m3])  |commit  |
-    *                     |       called once        |offsets |
-    *                     +--------------------------+--------+
+    *                     +--------+--------------------------+--------+
+    * work                |deliver | handleChunk([m1,m2,m3])   |commit  |
+    *                     | chunk  |       called once        |offsets |
+    *                     +--------+--------------------------+--------+
     *
-    * Span lifetime                                             Controlled by
-    * --------------------------------------------------------  -------------------------
-    * > receive           [=========================]           withReceiveSpanSetup
-    * > process batch     [=========================]           withBatchProcessSpanSetup
-    * > commit                                       [=======]  withCommitSpanSetup
+    * Span lifetime                                                         Controlled by
+    * --------------------------------------------------------------------  ----------------------------
+    * receive             [=======]                                         withReceiveSpanSetup
+    * process batch                [=========================]              withBatchProcessSpanSetup
+    * commit                                                  [=======]     withCommitSpanSetup
     * }}}
     *
-    * With the default process relationship, span rows are aligned because receive and process spans are independent
+    * With the default process relationship, receive ends before processing; receive and process spans are independent
     * roots. Bars show timing; widths are illustrative. Returning `None` from a setup function removes only its span
     * row; handler execution and commit behavior are unchanged. Indentation is reserved for actual parent-child span
     * relationships.
@@ -106,9 +105,9 @@ trait TracedKafkaConsumer[F[_], K, V] {
     *
     * Each emitted committable chunk is split into offsets and plain [[ConsumerRecord]] values. The supplied
     * `recordProcessor` is evaluated once per record inside `process`, so each record gets its own `process` span using
-    * trace context extracted from that record's headers when available. The chunk is wrapped in a `receive` span, and
-    * offsets from the corresponding committable records are collected and committed after all records have been
-    * processed successfully inside a `commit` span.
+    * trace context extracted from that record's headers when available. Delivery gets a short `receive` span before
+    * handlers run, and offsets from the corresponding committable records are collected and committed after all records
+    * have been processed successfully inside a `commit` span.
     *
     * Configure [[KafkaTracer.Config.withoutReceiveSpans]], [[KafkaTracer.Config.withoutProcessSpans]], or
     * [[KafkaTracer.Config.withoutCommitSpans]] to suppress individual spans without changing consumption or commit
@@ -119,21 +118,21 @@ trait TracedKafkaConsumer[F[_], K, V] {
     * Input chunk: [m1, m2, m3]
     *
     *                          time -->
-    *                     +--------+--------+--------+--------+
-    * handler             |handle  |handle  |handle  |commit  |
-    *                     |  m1    |  m2    |  m3    |offsets |
-    *                     +--------+--------+--------+--------+
+    *                     +--------+--------+--------+--------+--------+
+    * work                |deliver |handle  |handle  |handle  |commit  |
+    *                     | chunk  |  m1    |  m2    |  m3    |offsets |
+    *                     +--------+--------+--------+--------+--------+
     *
-    * Span lifetime                                             Controlled by
-    * --------------------------------------------------------  -------------------------
-    * > receive           [=========================]           withReceiveSpanSetup
-    * > process (m1)      [=======]                             withProcessSpanSetup
-    * > process (m2)               [=======]                    withProcessSpanSetup
-    * > process (m3)                        [=======]           withProcessSpanSetup
-    * > commit                                       [=======]  withCommitSpanSetup
+    * Span lifetime                                                         Controlled by
+    * --------------------------------------------------------------------  ----------------------------
+    * receive             [=======]                                         withReceiveSpanSetup
+    * process (m1)                 [=======]                                withProcessSpanSetup
+    * process (m2)                          [=======]                       withProcessSpanSetup
+    * process (m3)                                   [=======]              withProcessSpanSetup
+    * commit                                                  [=======]     withCommitSpanSetup
     * }}}
     *
-    * With the default process relationship, span rows are aligned because receive and process spans are independent
+    * With the default process relationship, receive ends before processing; receive and process spans are independent
     * roots. Bars show timing; widths are illustrative. Returning `None` from a setup function removes only its span
     * row; handler execution and commit behavior are unchanged. Indentation is reserved for actual parent-child span
     * relationships.
@@ -192,7 +191,7 @@ trait TracedKafkaConsumer[F[_], K, V] {
     * Results are emitted after each handler; no automatic commit.
     * }}}
     *
-    * With the default process relationship, span rows are aligned because receive and process spans are independent
+    * With the default process relationship, receive ends before processing; receive and process spans are independent
     * roots. Bars show timing; widths are illustrative. Returning `None` from a setup function removes only its span
     * row; handler execution and commit behavior are unchanged. Indentation is reserved for actual parent-child span
     * relationships.
@@ -222,67 +221,17 @@ object TracedKafkaConsumer {
       tracing: KafkaTracing[F]
   ) extends TracedKafkaConsumer[F, K, V] {
 
-    private implicit val parallel: Parallel[F] = spawn.parallelForGenSpawn[F, Throwable]
-
-    private val spanCore =
-      ConsumerSpans[F](ConsumerMetadata.Provider.fromConsumer(underlying), tracing.consumer)
-
-    override val spans: ConsumerSpans[F] = spanCore
-
-    override def consumeChunkTraced(
-        chunkProcessor: Chunk[ConsumerRecord[K, V]] => F[CommitNow]
-    ): F[Nothing] = {
-      def handleChunk(chunk: Chunk[CommittableConsumerRecord[F, K, V]]): F[Unit] = {
-        val (offsets, records) = offsetsAndRecords(chunk)
-
-        spans.receiveCommittable(chunk)(spans.processBatch(records)(chunkProcessor(records))) >>
-          spanCore.commit(records)(offsets.commit)
-      }
-
-      handleChunkImpl(handleChunk)
-    }
-
-    override def consumeRecordTraced[A](recordProcessor: ConsumerRecord[K, V] => F[A]): F[Nothing] = {
-      def handleChunk(chunk: Chunk[CommittableConsumerRecord[F, K, V]]): F[Unit] = {
-        val (offsets, records) = offsetsAndRecords(chunk)
-
-        spans.receiveCommittable(chunk)(
-          records.traverseVoid(record => spans.process(record)(recordProcessor(record)))
-        ) >>
-          spanCore.commit(records)(offsets.commit)
-      }
-
-      handleChunkImpl(handleChunk)
-    }
-
-    private def offsetsAndRecords(
-        chunk: Chunk[CommittableConsumerRecord[F, K, V]]
-    ): (CommittableOffsetBatch[F], Chunk[ConsumerRecord[K, V]]) =
-      chunk.mapAccumulate(CommittableOffsetBatch.empty[F])((offsetBatch, committableRecord) =>
-        (offsetBatch.updated(committableRecord.offset), committableRecord.record)
+    override val spans: ConsumerSpans[F] =
+      ConsumerSpans[F](
+        ConsumerMetadata.Provider.fromConsumer(underlying),
+        tracing.consumer
       )
 
-    private def handleChunkImpl(handleChunk: Chunk[CommittableConsumerRecord[F, K, V]] => F[Unit]) =
-      underlying.partitionedStream
-        .map(_.chunks.evalMap(handleChunk))
-        .parJoinUnbounded
-        .drain
-        .compile
-        .onlyOrError
+    private val client = new KafkaConsumerClient[F, K, V](underlying, spans.bind[K, V])
 
-    override def recordsTraced[A](
-        f: CommittableConsumerRecord[F, K, V] => F[A]
-    ): Stream[F, A] =
-      underlying.partitionedStream
-        .map(
-          _.chunks
-            .flatMap { chunk =>
-              Stream
-                .eval(spans.receiveCommittable(chunk)(Concurrent[F].pure(chunk)))
-                .flatMap(records => Stream.chunk(records).evalMap(record => spans.process(record)(f(record))))
-            }
-        )
-        .parJoinUnbounded
+    override def consumeChunkTraced(f: Chunk[ConsumerRecord[K, V]] => F[CommitNow]): F[Nothing] = client.consumeChunk(f)
+    override def consumeRecordTraced[A](f: ConsumerRecord[K, V] => F[A]): F[Nothing] = client.consumeRecord(f)
+    override def recordsTraced[A](f: CommittableConsumerRecord[F, K, V] => F[A]): Stream[F, A] = client.records(f)
 
   }
 

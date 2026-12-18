@@ -16,13 +16,11 @@
 
 package fs2.kafka.otel4s.trace
 
-import cats.Parallel
 import cats.effect.Temporal
-import cats.effect.kernel.instances.spawn
 import cats.syntax.all._
 import fs2.{Chunk, Pipe}
-import fs2.kafka.{CommittableConsumerRecord, CommittableOffset, CommittableOffsetBatch, ConsumerRecord}
-import fs2.kafka.otel4s.internal.{OperationLifecycle, OperationObserver}
+import fs2.kafka.{CommittableConsumerRecord, CommittableOffset, ConsumerRecord}
+import fs2.kafka.otel4s.internal.{KafkaCommitBatching, KafkaConsumerOperations, OperationLifecycle, OperationObserver}
 import fs2.kafka.otel4s.trace.internal.ConsumerTracing
 import org.apache.kafka.clients.consumer.OffsetAndMetadata
 import org.apache.kafka.common.TopicPartition
@@ -65,7 +63,7 @@ import scala.concurrent.duration.FiniteDuration
   * span creation. Handles obtained from [[KafkaTracer.noop]] also evaluate effects directly, without metadata lookup or
   * propagation.
   */
-sealed trait ConsumerSpans[F[_]] {
+sealed trait ConsumerSpans[F[_]] { self =>
 
   /** Evaluates `fa` with single-record tracing from [[KafkaTracer.Config.withProcessSpanSetup]].
     *
@@ -190,6 +188,19 @@ sealed trait ConsumerSpans[F[_]] {
     */
   def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A]
 
+  private[otel4s] def commit[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A]
+
+  private[otel4s] final def bind[K: KafkaMessageKey, V]: KafkaConsumerOperations[F, K, V] =
+    new KafkaConsumerOperations[F, K, V] {
+      def process[A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] = self.process(record)(fa)
+      def processBatch[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
+        self.processBatch(records)(fa)
+      def receive[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = self.receive(records)(fa)
+      def commit[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = self.commit(records)(fa)
+      def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] =
+        self.commitOffsets(offsets)(fa)
+    }
+
 }
 
 object ConsumerSpans {
@@ -211,7 +222,7 @@ object ConsumerSpans {
     def commitBatchWithin(n: Int, d: FiniteDuration)(implicit
         F: Temporal[F]
     ): Pipe[F, CommittableOffset[F], Unit] =
-      commitBatches(spans, n, d)
+      KafkaCommitBatching.within[F](n, d)((offsets, commit) => spans.commitOffsets(offsets)(commit))
 
   }
 
@@ -232,6 +243,8 @@ object ConsumerSpans {
     override def receiveCommittable[K: KafkaMessageKey, V, A](
         records: Chunk[CommittableConsumerRecord[F, K, V]]
     )(fa: F[A]): F[A] = fa
+
+    private[otel4s] def commit[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = fa
 
     override def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] = fa
 
@@ -269,21 +282,6 @@ object ConsumerSpans {
 
     override def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] =
       if (offsets.isEmpty) fa else run[A](tracing.commitOffsets[A](offsets, _))(fa)
-  }
-
-  private def commitBatches[F[_]: Temporal](
-      spans: ConsumerSpans[F],
-      n: Int,
-      d: FiniteDuration
-  ): Pipe[F, CommittableOffset[F], Unit] = {
-    implicit val parallel: Parallel[F] = spawn.parallelForGenSpawn[F, Throwable]
-
-    _.groupWithin(n, d).evalMap { chunk =>
-      val batch = CommittableOffsetBatch.fromFoldable(chunk)
-      batch.offsets.toList.parTraverse_ { case (committer, offsets) =>
-        spans.commitOffsets(offsets)(committer.commit(offsets))
-      }
-    }
   }
 
 }

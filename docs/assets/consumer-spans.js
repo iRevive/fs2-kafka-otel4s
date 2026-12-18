@@ -104,7 +104,6 @@
       const links = !state.incoming || app || operation === "commit" ? [] : recordIndex === undefined ? [...messages] : [messages[recordIndex]];
       if (process && parentFromRecord) {
         parent = `incoming-${messages[recordIndex === undefined ? 0 : recordIndex]}`;
-        if (state.receive && !stream) links.push({ label: "receive", target: "span-receive", attributes: [] });
       }
       spans.push({ id, name: app ? "handle order" : `${operation === "receive" ? "poll" : operation.startsWith("process") ? "process" : "commit"} ${state.topic}`,
         record: recordIndex === undefined ? null : `m${recordIndex + 1}`, start, length, setup, parent: parent || null,
@@ -112,17 +111,17 @@
         attributes: Object.values(derived), overridden, constantCount: app ? 0 : new Set(constants.attributes.map(a => a.key)).size,
         links });
     }
-    if (state.receive) add("receive", "receive", 0, stream ? 1 : count, "withReceiveSpanSetup");
-    if (chunk && state.process) add("batch", "process batch", 0, count, "withBatchProcessSpanSetup");
+    if (state.receive) add("receive", "receive", 0, 1, "withReceiveSpanSetup");
+    if (chunk && state.process) add("batch", "process batch", 1, count, "withBatchProcessSpanSetup");
     for (let i = 0; i < count; i++) {
-      const start = i + (stream ? 1 : 0);
+      const start = i + 1;
       if (!chunk && state.process) add(`process-${i}`, "process", start, 1, "withProcessSpanSetup", i);
       if (state.children) {
-        const parent = state.process ? chunk ? "batch" : `process-${i}` : state.receive && !stream ? "receive" : null;
+        const parent = state.process ? chunk ? "batch" : `process-${i}` : null;
         add(`app-${i}`, "app handle", start, 1, 'Tracer[IO].span("handle order")', i, parent);
       }
     }
-    if (state.commit) add("commit", "commit", stream ? count + 1 : count, 1, "withCommitSpanSetup");
+    if (state.commit) add("commit", "commit", count + 1, 1, "withCommitSpanSetup");
     const config = ["KafkaTracer.Config", "  .default"];
     if (state.relationship === "ParentFromRecord" && state.process) {
       const hook = chunk ? "batchProcessSpanSetup" : "processSpanSetup";
@@ -141,21 +140,21 @@
     if (config.length === 2) config.splice(0, 2, "KafkaTracer.Config.default");
     return {
       input: `${state.topic} · partition 0 · [${messages.map((m, i) => `${m} @ ${i + 1}`).join(", ")}]`,
-      workColumns: chunk ? [`1 / span ${count}`, `${count + 1}`] : null,
+      workColumns: chunk ? ["1", `2 / span ${count}`, `${count + 2}`] : null,
       contexts: state.incoming ? messages.map((message, index) => ({ id: `incoming-${message}`, title: `${message} · incoming message context`,
         description: `Context from ${state.topic}, partition 0, offset ${index + 1}. ${state.process && parentFromRecord ? "Process uses this context as parent and retains its message link." : "Consumer spans link to this context."}` })) : [],
       spans, errors: constants.errors, config: config.join("\n"), code: fullCode(state, config.join("\n")),
-      columns: count + (stream ? 2 : 1),
-      work: chunk ? ["handle chunk once", "commit offsets"] : [...(stream ? ["deliver chunk"] : []), ...messages.map(m => `handle ${m}`), "commit offsets"],
+      columns: count + 2,
+      work: chunk ? ["deliver chunk", "handle chunk once", "commit offsets"] : ["deliver chunk", ...messages.map(m => `handle ${m}`), "commit offsets"],
       completion: stream ? (state.commit
         ? `Commit after ${count} offset${count === 1 ? "" : "s"}. Each commit call gets a span, without a record count.`
         : "The standard commitBatchWithin pipe commits offsets without spans.")
         : "Commit the original chunk after success. Disabling tracing keeps commits enabled.",
       parentage: (state.process && parentFromRecord
-        ? `Process spans use message context as parent and retain message links.${state.receive && !stream ? " The enclosing receive span is linked as ambient context." : ""} Receive and commit remain roots. `
+        ? `Process spans use message context as parent and retain message links. Receive and commit remain roots. `
         : state.process && state.incoming && state.relationship === "ParentFromRecord" && chunk && count > 1
           ? "Multiple-record batch processing remains a root linked to all message contexts. "
-          : "Receive, process, and commit are separate roots. Each starts a trace. ") + (state.children ? `Application spans are ${state.process ? chunk ? "children of process batch" : "children of their record process span" : state.receive && !stream ? "children of receive" : "roots (no current span)"}. Constant attributes apply only to library spans.`
+          : "Receive, process, and commit are separate roots. Each starts a trace. ") + (state.children ? `Application spans are ${state.process ? chunk ? "children of process batch" : "children of their record process span" : "roots (no current span)"}. Constant attributes apply only to library spans.`
         : ""),
       incoming: state.incoming
         ? "Receive and batch process link to every message. Record process links to its own message."
