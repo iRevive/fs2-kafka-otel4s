@@ -16,7 +16,7 @@
 
 package fs2.kafka.otel4s.internal
 
-import cats.~>
+import cats.{Applicative, ~>}
 import cats.effect.kernel.{Clock, Concurrent, Resource}
 import cats.effect.kernel.syntax.all._
 import cats.syntax.all._
@@ -87,5 +87,13 @@ private[otel4s] trait OperationObserver[F[_], A] { self =>
             )
           }
         }
+    }
+}
+
+private[otel4s] object OperationObserver {
+  def scopeOnly[F[_]: Applicative, A](scope: F ~> F): OperationObserver[F, A] =
+    new OperationObserver[F, A] {
+      def start(time: OperationStart): F[ObservedOperation[F, A]] =
+        Applicative[F].pure(ObservedOperation(scope, _ => Applicative[F].unit))
     }
 }

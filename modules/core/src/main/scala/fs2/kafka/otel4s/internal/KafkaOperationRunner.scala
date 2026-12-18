@@ -16,7 +16,7 @@
 
 package fs2.kafka.otel4s.internal
 
-import cats.~>
+import cats.{Applicative, ~>}
 import cats.effect.Temporal
 import cats.syntax.all._
 import fs2.kafka.{ConsumerRecord, ProducerRecords, ProducerResult}
@@ -30,6 +30,20 @@ private[otel4s] final case class KafkaPreparedSend[F[_], K, V](
     observer: Option[OperationObserver[F, ProducerResult[K, V]]],
     scope: F ~> F
 )
+
+private[otel4s] object KafkaPreparedSend {
+  def unobserved[F[_]: Applicative, K, V](records: ProducerRecords[K, V]): KafkaPreparedSend[F, K, V] =
+    scoped(Applicative[F].pure(records), cats.arrow.FunctionK.id[F])
+
+  def scoped[F[_], K, V](records: F[ProducerRecords[K, V]], scope: F ~> F): KafkaPreparedSend[F, K, V] =
+    KafkaPreparedSend(records, None, scope)
+
+  def observed[F[_], K, V](
+      records: F[ProducerRecords[K, V]],
+      observer: OperationObserver[F, ProducerResult[K, V]]
+  ): KafkaPreparedSend[F, K, V] =
+    KafkaPreparedSend(records, Some(observer), cats.arrow.FunctionK.id[F])
+}
 
 /** Single owner for signal-neutral operation execution. Signal adapters only prepare scopes and observe completion. */
 private[otel4s] final class KafkaOperationRunner[F[_]: Temporal](observation: KafkaObservation[F]) {
@@ -72,10 +86,7 @@ private[otel4s] final class KafkaOperationRunner[F[_]: Temporal](observation: Ka
             KafkaRecordMetadata.producer(records),
             result => KafkaRecordMetadata.producerResult(records, result)
           )
-          val scoped = prepared.observer.getOrElse(new OperationObserver[F, ProducerResult[K, V]] {
-            def start(time: OperationStart): F[ObservedOperation[F, ProducerResult[K, V]]] =
-              Temporal[F].pure(ObservedOperation(prepared.scope, _ => Temporal[F].unit))
-          })
+          val scoped = prepared.observer.getOrElse(OperationObserver.scopeOnly[F, ProducerResult[K, V]](prepared.scope))
           val observer = if (observation.enabled(KafkaOperation.Send)) scoped.followedBy(metrics) else scoped
           OperationLifecycle.deferred(observer)(
             prepared.records.flatMap(submitAndCount)

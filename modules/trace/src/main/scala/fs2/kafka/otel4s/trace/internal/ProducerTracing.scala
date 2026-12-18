@@ -54,7 +54,7 @@ private[otel4s] final class ProducerTracing[F[_]: Temporal: Tracer: ContextManag
           if (prepared.injectSendSpanContext) injectHeaders(prepared.records)
           else Temporal[F].pure(prepared.records)
         config.sendSpanSetup(context) match {
-          case None        => ContextManager[F].captureScope.map(restore => KafkaPreparedSend(injected, None, restore))
+          case None        => ContextManager[F].captureScope.map(restore => KafkaPreparedSend.scoped(injected, restore))
           case Some(value) =>
             val builder = prepared.sendLinks.foldLeft(
               Tracer[F]
@@ -69,7 +69,7 @@ private[otel4s] final class ProducerTracing[F[_]: Temporal: Tracer: ContextManag
               value.finalizationStrategy,
               result => Semconv.sendResultAttributes(result)
             )
-            Temporal[F].pure(KafkaPreparedSend(injected, Some(observer), cats.arrow.FunctionK.id[F]))
+            Temporal[F].pure(KafkaPreparedSend.observed(injected, observer))
         }
       }
     }

@@ -48,13 +48,7 @@ object ProducerMetrics {
     )(send: ProducerRecords[K, V] => F[F[ProducerResult[K, V]]]): F[F[ProducerResult[K, V]]] =
       runner.send(
         records,
-        Temporal[F].pure(
-          KafkaPreparedSend(
-            Temporal[F].pure(records),
-            None,
-            cats.arrow.FunctionK.id[F]
-          )
-        )
+        Temporal[F].pure(KafkaPreparedSend.unobserved[F, K, V](records))
       )(send)
     def recordSendAttempt(topic: String, partition: Option[Int], error: Option[Throwable]): F[Unit] =
       attempted(topic, partition, error)
