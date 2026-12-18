@@ -64,7 +64,7 @@ object KafkaMetrics {
     private[otel4s] def sendEnabled: Boolean
     private[otel4s] def commitEnabled: Boolean
     private[otel4s] def deliveryEnabled: Boolean
-    private[otel4s] def attemptsEnabled: Boolean
+    private[otel4s] def sentCountsEnabled: Boolean
     private[otel4s] def partitionIdsEnabled: Boolean
     private[otel4s] def destination: String => Option[Destination]
     private[otel4s] def serverAddress: Option[String]
@@ -101,7 +101,7 @@ object KafkaMetrics {
         sendEnabled: Boolean,
         commitEnabled: Boolean,
         deliveryEnabled: Boolean,
-        attemptsEnabled: Boolean,
+        sentCountsEnabled: Boolean,
         partitionIdsEnabled: Boolean,
         destination: String => Option[Destination],
         serverAddress: Option[String],
@@ -113,7 +113,7 @@ object KafkaMetrics {
       def withoutSends: Config[F] = copy(sendEnabled = false)
       def withoutCommits: Config[F] = copy(commitEnabled = false)
       def withoutDeliveryCounts: Config[F] = copy(deliveryEnabled = false)
-      def withoutSentCounts: Config[F] = copy(attemptsEnabled = false)
+      def withoutSentCounts: Config[F] = copy(sentCountsEnabled = false)
       def withDestinationMapping(mapping: String => Option[Destination]): Config[F] = copy(destination = mapping)
       def withPartitionIds(enabled: Boolean): Config[F] = copy(partitionIdsEnabled = enabled)
       def withServerAddress(address: String, port: Option[Int]): Config[F] =

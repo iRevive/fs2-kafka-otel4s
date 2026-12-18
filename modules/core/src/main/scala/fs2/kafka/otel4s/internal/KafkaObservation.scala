@@ -33,7 +33,7 @@ private[otel4s] final case class KafkaOperationMetadata(
     group: Option[String] = None
 )
 
-/** A signal-neutral bridge used by client instrumentation. Concrete metrics types never enter the tracing module. */
+/** Metric recording used by client instrumentation without depending on concrete metric instruments. */
 private[otel4s] trait KafkaObservation[F[_]] {
   def durationEnabled(operation: KafkaOperation): Boolean
   def deliveryEnabled: Boolean

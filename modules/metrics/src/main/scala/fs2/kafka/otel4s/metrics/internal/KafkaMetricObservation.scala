@@ -55,14 +55,14 @@ private[otel4s] final class KafkaMetricObservation[F[_]: Applicative](
         metrics.delivered(dimensionPolicy.project(KafkaOperationMetadata(Set(destination), group)), count)
       }
   def submitted(counts: => Map[KafkaDestination, Long]): F[Unit] =
-    if (!config.attemptsEnabled) Applicative[F].unit
+    if (!config.sentCountsEnabled) Applicative[F].unit
     else
       counts.toList.traverse_ { case (destination, count) =>
         metrics.submitted(dimensionPolicy.project(KafkaOperationMetadata(Set(destination))), count)
       }
 
   def recordSendAttempt(topic: String, partition: Option[Int], error: Option[Throwable]): F[Unit] =
-    if (!config.attemptsEnabled) Applicative[F].unit
+    if (!config.sentCountsEnabled) Applicative[F].unit
     else
       metrics.sent(
         dimensionPolicy.project(KafkaOperationMetadata(Set(KafkaDestination(topic, partition.map(_.toString))))),
