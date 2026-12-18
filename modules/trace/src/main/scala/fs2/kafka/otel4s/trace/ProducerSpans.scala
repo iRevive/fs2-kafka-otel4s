@@ -19,8 +19,7 @@ package fs2.kafka.otel4s.trace
 import cats.effect.Temporal
 import fs2.kafka._
 import fs2.kafka.otel4s.internal._
-import fs2.kafka.otel4s.trace.internal.{KafkaPreparedSend, ProducerTracing}
-import cats.syntax.all._
+import fs2.kafka.otel4s.trace.internal.ProducerTracing
 
 /** Configured producer tracing operations independent of a live Kafka producer.
   *
@@ -69,6 +68,8 @@ private[otel4s] object ProducerSpans {
   private[otel4s] final class Impl[F[_]: Temporal](
       tracing: ProducerTracing[F]
   ) extends ProducerSpans[F] {
+    private val runner = new KafkaOperationRunner[F]
+
     private[trace] def injectHeaders[K, V](record: ProducerRecord[K, V]): F[ProducerRecord[K, V]] =
       tracing.injectHeaders(record)
     private[trace] def injectHeaders[K, V](records: ProducerRecords[K, V]): F[ProducerRecords[K, V]] =
@@ -77,13 +78,6 @@ private[otel4s] object ProducerSpans {
     override def produce[K: KafkaMessageKey, V](records: ProducerRecords[K, V])(
         send: ProducerRecords[K, V] => F[F[ProducerResult[K, V]]]
     ): F[F[ProducerResult[K, V]]] =
-      if (records.isEmpty) send(records)
-      else
-        tracing.prepare(records).flatMap {
-          case KafkaPreparedSend.Scoped(prepared, scope) =>
-            scope(prepared.flatMap(send).map(await => scope(await)))
-          case KafkaPreparedSend.Observed(prepared, observer) =>
-            OperationLifecycle.deferred(observer)(prepared.flatMap(send))
-        }
+      runner.send(records, tracing.prepare(records))(send)
   }
 }
