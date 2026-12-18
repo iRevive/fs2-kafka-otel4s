@@ -84,7 +84,8 @@ Commit spans include:
 
 Offset-only commits have no record counts, record details, or message links.
 
-`kafkaTracer.consumerSpans(metadata).commitBatchWithin` traces each commit call.
+Import `fs2.kafka.otel4s.trace.syntax._` to use
+`kafkaTracer.consumerSpans(metadata).commitBatchWithin`, which traces each commit call.
 The standard `fs2.kafka.commitBatchWithin` adds no spans.
 
 ## Producer operations without a client
@@ -161,3 +162,34 @@ is additive and must not recount records already observed by `produce`.
 
 See [tracing and metrics together](../getting-started/telemetry.md) for compiled examples
 and [metric semantics](metrics.md) for the observation boundaries.
+
+## Batched offset commits with metrics or combined telemetry
+
+Import `fs2.kafka.otel4s.metrics.syntax._` for `ConsumerMetrics.commitBatchWithin`,
+or `fs2.kafka.otel4s.syntax._` for `ConsumerTelemetry.commitBatchWithin`:
+
+```scala mdoc:silent
+import fs2.Pipe
+import fs2.kafka.CommittableOffset
+import fs2.kafka.otel4s.ConsumerTelemetry
+import fs2.kafka.otel4s.metrics.ConsumerMetrics
+import fs2.kafka.otel4s.metrics.syntax._
+import fs2.kafka.otel4s.syntax._
+import scala.concurrent.duration._
+
+def commitWithMetrics(metrics: ConsumerMetrics[IO]): Pipe[IO, CommittableOffset[IO], Unit] =
+  metrics.commitBatchWithin(500, 15.seconds)
+
+def commitWithTelemetry(telemetry: ConsumerTelemetry[IO]): Pipe[IO, CommittableOffset[IO], Unit] =
+  telemetry.commitBatchWithin(500, 15.seconds)
+```
+
+Pass these pipes to `.through(...)` on your offset stream. Use offsets from the
+consumer group bound to the metrics handle, or the consumer described by the
+combined handle's metadata. Each batch retains the highest offset per partition
+and original committer. Committers run concurrently, each with its own operation;
+a failed or canceled commit stops the pipe.
+
+Only commit execution is observed. Waiting for the batch emits no telemetry,
+commits do not count delivery, and offset notifications do not supply a record
+count. Disabled signals still commit normally; empty input emits nothing.

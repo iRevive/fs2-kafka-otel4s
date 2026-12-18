@@ -66,56 +66,57 @@ sealed trait KafkaTelemetry[F[_]] {
 }
 
 object KafkaTelemetry {
-  sealed trait Config {
+  sealed trait Config[F[_]] {
     private[otel4s] def tracing: Option[KafkaTracer.Config]
-    private[otel4s] def metrics: Option[KafkaMetrics.Config]
+    private[otel4s] def metrics: Option[KafkaMetrics.Config[F]]
     private[otel4s] def server: Option[(String, Option[Int])]
-    def withTracing(config: KafkaTracer.Config): Config
-    def withoutTracing: Config
-    def withMetrics(config: KafkaMetrics.Config): Config
-    def withoutMetrics: Config
+    def withTracing(config: KafkaTracer.Config): Config[F]
+    def withoutTracing: Config[F]
+    def withMetrics(config: KafkaMetrics.Config[F]): Config[F]
+    def withoutMetrics: Config[F]
 
     /** Common logical broker endpoint. Applied to each enabled signal after its individual configuration. */
-    def withServerAddress(address: String, port: Option[Int]): Config
+    def withServerAddress(address: String, port: Option[Int]): Config[F]
   }
   object Config {
-    val default: Config = Impl(Some(KafkaTracer.Config.default), Some(KafkaMetrics.Config.default), None)
-    private final case class Impl(
+
+    /** Enables default tracing alongside the supplied metrics configuration, including its diagnostic sink. */
+    def default[F[_]](metrics: KafkaMetrics.Config[F]): Config[F] =
+      Impl(Some(KafkaTracer.Config.default), Some(metrics), None)
+    private final case class Impl[F[_]](
         tracing: Option[KafkaTracer.Config],
-        metrics: Option[KafkaMetrics.Config],
+        metrics: Option[KafkaMetrics.Config[F]],
         server: Option[(String, Option[Int])]
-    ) extends Config {
-      def withTracing(config: KafkaTracer.Config): Config = copy(tracing = Some(config))
-      def withoutTracing: Config = copy(tracing = None)
-      def withMetrics(config: KafkaMetrics.Config): Config = copy(metrics = Some(config))
-      def withoutMetrics: Config = copy(metrics = None)
-      def withServerAddress(address: String, port: Option[Int]): Config = copy(server = Some(address -> port))
+    ) extends Config[F] {
+      def withTracing(config: KafkaTracer.Config): Config[F] = copy(tracing = Some(config))
+      def withoutTracing: Config[F] = copy(tracing = None)
+      def withMetrics(config: KafkaMetrics.Config[F]): Config[F] = copy(metrics = Some(config))
+      def withoutMetrics: Config[F] = copy(metrics = None)
+      def withServerAddress(address: String, port: Option[Int]): Config[F] = copy(server = Some(address -> port))
     }
   }
 
-  /** The diagnostic sink should be bounded and independent of these instruments. Runtime metric recording failures are
-    * reported once and contained; exporter, resource, sampler, and reader configuration stays with the backend.
-    * Although disabled providers are not initialized, this combined factory requires both provider capabilities; use
-    * the standalone factories when only one capability is available.
+  /** The metrics configuration's diagnostic sink should be bounded and independent of these instruments. Runtime metric
+    * recording failures are reported once and contained; exporter, resource, sampler, and reader configuration stays
+    * with the backend. Although disabled providers are not initialized, this combined factory requires both provider
+    * capabilities; use the standalone factories when only one capability is available.
     */
   def create[F[_]: Temporal: TracerProvider: MeterProvider: ContextManager](
-      config: Config,
-      reportError: Throwable => F[Unit]
+      config: Config[F]
   ): F[KafkaTelemetry[F]] = {
     val tracing =
       config.tracing.map(c => config.server.fold(c) { case (address, port) => c.withServerAddress(address, port) })
     val metrics =
       config.metrics.map(c => config.server.fold(c) { case (address, port) => c.withServerAddress(address, port) })
     for {
-      metricHandle <- metrics.traverse(c => KafkaMetrics.create[F](c, reportError))
+      metricHandle <- metrics.traverse(c => KafkaMetrics.create[F](c))
       tracingHandle <- tracing.traverse(KafkaTracing.create[F])
     } yield new Impl(tracingHandle, metricHandle)
   }
 
   def resource[F[_]: Temporal: TracerProvider: MeterProvider: ContextManager](
-      config: Config,
-      reportError: Throwable => F[Unit]
-  ): Resource[F, KafkaTelemetry[F]] = Resource.eval(create(config, reportError))
+      config: Config[F]
+  ): Resource[F, KafkaTelemetry[F]] = Resource.eval(create(config))
 
   private final class Impl[F[_]: Temporal](
       tracing: Option[KafkaTracing[F]],

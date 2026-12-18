@@ -20,6 +20,7 @@ import cats.effect.{Deferred, IO, Ref}
 import cats.effect.Temporal
 import fs2.{Chunk, Pipe, Stream}
 import fs2.kafka._
+import fs2.kafka.otel4s.trace.syntax._
 import org.apache.kafka.clients.consumer.OffsetAndMetadata
 import org.apache.kafka.common.TopicPartition
 import org.typelevel.otel4s.context.ContextManager

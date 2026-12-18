@@ -69,6 +69,13 @@ delivery, not the underlying Java `poll` latency; no poll-duration histogram is 
 Transactional methods time sends inside the transaction; transaction setup, offset
 registration, and transaction commit are outside the send duration.
 
+For downstream offset streams, import `fs2.kafka.otel4s.metrics.syntax._` and use
+`consumerMetrics.commitBatchWithin(n, d)` to measure batched commits. Import
+`fs2.kafka.otel4s.syntax._` and use `consumerTelemetry.commitBatchWithin(n, d)` to
+observe them with both enabled signals. Each original committer gets a separate
+commit measurement; waiting for a batch is excluded. See the
+[batched commit examples](low-level-api.md#batched-offset-commits-with-metrics-or-combined-telemetry).
+
 ## Dimensions and recording failures
 
 Metrics include `messaging.system.name=kafka` and `messaging.operation.name`.

@@ -36,7 +36,7 @@ private[otel4s] final case class MetricDimensions(
 /** Projects operation metadata according to the configured destination, partition, and endpoint policies. Projection is
   * evaluated by the metric recorder inside its error boundary, so user mapping failures are contained there.
   */
-private[otel4s] final class MetricDimensionPolicy(config: KafkaMetrics.Config) {
+private[otel4s] final class MetricDimensionPolicy[F[_]](config: KafkaMetrics.Config[F]) {
   def project(metadata: KafkaOperationMetadata): MetricDimensions = {
     val topics = metadata.destinations.map(_.topic)
     val projected = topics.toList.map(config.destination)

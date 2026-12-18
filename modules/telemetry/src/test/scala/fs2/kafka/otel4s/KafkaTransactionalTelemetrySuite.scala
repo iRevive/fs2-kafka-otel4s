@@ -20,6 +20,7 @@ import cats.effect.{Deferred, IO, Outcome, Ref, Resource}
 import fs2.Chunk
 import fs2.kafka._
 import fs2.kafka.otel4s.trace._
+import fs2.kafka.otel4s.metrics.KafkaMetrics
 import org.apache.kafka.clients.consumer.{ConsumerGroupMetadata, OffsetAndMetadata}
 import org.apache.kafka.common.TopicPartition
 import org.typelevel.otel4s.{Attribute, Attributes}
@@ -67,7 +68,9 @@ final class KafkaTransactionalTelemetrySuite extends KafkaTracingTestSupport {
               events.update(_ :+ "offsets") *>
                 (if (failureAt == "offsets") IO.raiseError[Unit](failure) else IO.unit)
           }
-          telemetry <- KafkaTelemetry.create[IO](KafkaTelemetry.Config.default, IO.raiseError[Unit](_))
+          telemetry <- KafkaTelemetry.create[IO](
+            KafkaTelemetry.Config.default(KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)))
+          )
           producer = telemetry.producer(raw)
           record = ProducerRecord("orders", "key", "value")
           offset = CommittableOffset[IO](
@@ -182,8 +185,10 @@ final class KafkaTransactionalTelemetrySuite extends KafkaTracingTestSupport {
             IO(assertEquals(actual, transactional)) *> events.update(_ :+ "produceAndCommit").as(Chunk.empty)
         }
         telemetry <- KafkaTelemetry.create[IO](
-          KafkaTelemetry.Config.default.withoutTracing.withoutMetrics,
-          IO.raiseError[Unit](_)
+          KafkaTelemetry.Config
+            .default(KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)))
+            .withoutTracing
+            .withoutMetrics
         )
         producer = telemetry.producer(raw)
         result <- producer.produceTransactionally(records)

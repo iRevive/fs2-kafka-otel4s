@@ -66,8 +66,7 @@ final class ProducerSubmissionSuite extends CatsEffectSuite {
         KafkaProducer.resource(settings).use { raw =>
           for {
             metrics <- KafkaMetrics.create[IO](
-              KafkaMetrics.Config.default.withoutSends.withDestinationNames(Set("orders")),
-              IO.raiseError[Unit](_)
+              KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)).withoutSends.withDestinationNames(Set("orders"))
             )
             result <- metrics
               .producer(raw)
@@ -113,8 +112,7 @@ final class ProducerSubmissionSuite extends CatsEffectSuite {
       implicit val mp: MeterProvider[IO] = kit.meterProvider
       for {
         metrics <- KafkaMetrics.create[IO](
-          KafkaMetrics.Config.default.withoutSends.withDestinationNames(Set("orders")),
-          IO.raiseError[Unit](_)
+          KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)).withoutSends.withDestinationNames(Set("orders"))
         )
         raw <- StubKafkaProducer.recorder[String, String]()
         producer = metrics.producer(raw)
@@ -144,11 +142,15 @@ final class ProducerSubmissionSuite extends CatsEffectSuite {
       for {
         reports <- cats.effect.Ref.of[IO, List[Throwable]](Nil)
         metrics <- KafkaMetrics.create[IO](
-          KafkaMetrics.Config.default.withoutSends.withPartitionIds(true).withDestinationMapping {
-            case "bad" => throw failure
-            case topic => Some(KafkaMetrics.Destination.Name(topic))
-          },
-          error => reports.update(error :: _)
+          KafkaMetrics.Config
+            .default[IO](IO.raiseError[Unit](_))
+            .withoutSends
+            .withPartitionIds(true)
+            .withDestinationMapping {
+              case "bad" => throw failure
+              case topic => Some(KafkaMetrics.Destination.Name(topic))
+            }
+            .withErrorReporter(error => reports.update(error :: _))
         )
         raw <- StubKafkaProducer.recorder[String, String]()
         _ <- metrics
@@ -200,8 +202,11 @@ final class ProducerSubmissionSuite extends CatsEffectSuite {
       implicit val mp: MeterProvider[IO] = kit.meterProvider
       for {
         metrics <- KafkaMetrics.create[IO](
-          KafkaMetrics.Config.default.withoutSends.withoutSentCounts.withDestinationMapping(_ => throw failure),
-          IO.raiseError[Unit](_)
+          KafkaMetrics.Config
+            .default[IO](IO.raiseError[Unit](_))
+            .withoutSends
+            .withoutSentCounts
+            .withDestinationMapping(_ => throw failure)
         )
         raw <- StubKafkaProducer.recorder[String, String]()
         _ <- metrics.producer(raw).produce(ProducerRecords.one(ProducerRecord("orders", "key", "value"))).flatten
@@ -215,7 +220,7 @@ final class ProducerSubmissionSuite extends CatsEffectSuite {
       implicit val mp: MeterProvider[IO] = kit.meterProvider
       for {
         started <- Deferred[IO, Unit]
-        metrics <- KafkaMetrics.create[IO](KafkaMetrics.Config.default.withoutSends, IO.raiseError[Unit](_))
+        metrics <- KafkaMetrics.create[IO](KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)).withoutSends)
         fiber <- metrics.producerMetrics
           .produce(ProducerRecords.one(ProducerRecord("orders", "key", "value")))(_ =>
             started.complete(()) *> IO.never[IO[ProducerResult[String, String]]]

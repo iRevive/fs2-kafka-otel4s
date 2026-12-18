@@ -16,18 +16,13 @@
 
 package fs2.kafka.otel4s.trace
 
-import cats.Parallel
 import cats.effect.Temporal
-import cats.effect.kernel.instances.spawn
-import cats.syntax.all._
-import fs2.{Chunk, Pipe}
-import fs2.kafka.{CommittableConsumerRecord, CommittableOffset, CommittableOffsetBatch, ConsumerRecord}
+import fs2.Chunk
+import fs2.kafka.{CommittableConsumerRecord, ConsumerRecord}
 import fs2.kafka.otel4s.internal._
 import fs2.kafka.otel4s.trace.internal.{ConsumerOperationExecutor, ConsumerTracing}
 import org.apache.kafka.clients.consumer.OffsetAndMetadata
 import org.apache.kafka.common.TopicPartition
-
-import scala.concurrent.duration.FiniteDuration
 
 /** Traces consumer operations using supplied consumer metadata. A Kafka consumer instance is not required.
   *
@@ -59,8 +54,8 @@ import scala.concurrent.duration.FiniteDuration
   * remain client roots linked to contexts from each record in the chunk. [[KafkaTracer.Config.withBatchSpanMode]]
   * controls producer batches and does not affect `processBatch`. Commit spans have kind `Client` and are always roots,
   * independent of the active span. Send setup options only affect producers. The primitive methods trace supplied
-  * effects without calling a committer; the companion's `commitBatchWithin` extension batches offsets and traces the
-  * resulting commit calls.
+  * effects without calling a committer; importing `fs2.kafka.otel4s.trace.syntax._` provides `commitBatchWithin` to
+  * batch offsets and trace the resulting commit calls.
   *
   * Empty receive and process batches and offset maps evaluate the effect without metadata lookup, setup evaluation, or
   * span creation. Handles obtained from [[KafkaTracer.noop]] also evaluate effects directly, without metadata lookup or
@@ -197,27 +192,6 @@ sealed trait ConsumerSpans[F[_]] {
 
 object ConsumerSpans {
 
-  /** Adds an explicit traced commit pipe to a consumer span handle.
-    *
-    * A batch is committed when it reaches `n` offsets or `d` elapses, following `fs2-kafka`'s `commitBatchWithin`
-    * behavior. Each original committer receives its own span-wrapped commit call. The wait for a batch does not have a
-    * span. Offset notifications do not reveal a safe record count, so commit spans keep `recordCount` unknown. Use
-    * offsets produced by the consumer described by this handle's metadata. Each commit span is a root, independent of
-    * the active span when its commit call runs. The no-op handle and disabled commit setup still commit offsets
-    * normally.
-    *
-    * This is an explicit traced pipe. The upstream `fs2.kafka.commitBatchWithin` remains available and does not add
-    * tracing by itself.
-    */
-  implicit final class ConsumerSpansSyntax[F[_]](private val spans: ConsumerSpans[F]) extends AnyVal {
-
-    def commitBatchWithin(n: Int, d: FiniteDuration)(implicit
-        F: Temporal[F]
-    ): Pipe[F, CommittableOffset[F], Unit] =
-      commitBatches(spans, n, d)
-
-  }
-
   private[trace] def apply[F[_]: Temporal](
       metadata: ConsumerMetadata.Provider[F],
       tracing: ConsumerTracing[F]
@@ -251,21 +225,6 @@ object ConsumerSpans {
     override def receiveCommittable[K: KafkaMessageKey, V, A](records: Chunk[CommittableConsumerRecord[F, K, V]])(
         fa: F[A]
     ): F[A] = receive(records.map(_.record))(fa)
-  }
-
-  private def commitBatches[F[_]: Temporal](
-      spans: ConsumerSpans[F],
-      n: Int,
-      d: FiniteDuration
-  ): Pipe[F, CommittableOffset[F], Unit] = {
-    implicit val parallel: Parallel[F] = spawn.parallelForGenSpawn[F, Throwable]
-
-    _.groupWithin(n, d).evalMap { chunk =>
-      val batch = CommittableOffsetBatch.fromFoldable(chunk)
-      batch.offsets.toList.parTraverse_ { case (committer, offsets) =>
-        spans.commitOffsets(offsets)(committer.commit(offsets))
-      }
-    }
   }
 
 }

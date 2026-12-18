@@ -58,17 +58,18 @@ final class MessagingMetricSpecSuite extends CatsEffectSuite {
   }
 
   private val operation = ClientOperationDuration.AttributeSpecs
-  private val named = KafkaMetrics.Config.default.withDestinationNames(Set("orders"))
+  private val named = KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)).withDestinationNames(Set("orders"))
   private val destination = Attributes(operation.messagingDestinationName.key("orders"))
 
   for {
     (policy, config, dimensions) <- List(
-      ("unnamed", KafkaMetrics.Config.default.withPartitionIds(true), Attributes.empty),
+      ("unnamed", KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)).withPartitionIds(true), Attributes.empty),
       ("named", named, destination),
       ("partition", named.withPartitionIds(true), destination + operation.messagingDestinationPartitionId.key("0")),
       (
         "template",
-        KafkaMetrics.Config.default
+        KafkaMetrics.Config
+          .default[IO](IO.raiseError[Unit](_))
           .withPartitionIds(true)
           .withDestinationMapping(_ => Some(KafkaMetrics.Destination.Template("orders-{tenant}"))),
         Attributes(operation.messagingDestinationTemplate.key("orders-{tenant}"))
@@ -87,7 +88,7 @@ final class MessagingMetricSpecSuite extends CatsEffectSuite {
         }
         for {
           metrics <- KafkaMetrics
-            .create[IO](config.withServerAddress("kafka.internal", Some(9092)), IO.raiseError[Unit](_))
+            .create[IO](config.withServerAddress("kafka.internal", Some(9092)))
           consumer = metrics.consumerMetrics(Some("workers"))
           record = ConsumerRecord("orders", 0, 1L, "key", "value")
           _ <- consumer.receive(Chunk.singleton(record))(IO.unit)

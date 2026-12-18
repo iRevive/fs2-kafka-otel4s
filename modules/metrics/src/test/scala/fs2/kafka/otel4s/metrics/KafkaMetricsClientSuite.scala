@@ -31,7 +31,7 @@ final class KafkaMetricsClientSuite extends CatsEffectSuite {
   final class OpaqueKey(val value: String)
   final class ReboundKey(val value: Int)
 
-  private val named = KafkaMetrics.Config.default.withDestinationNames(Set("orders"))
+  private val named = KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)).withDestinationNames(Set("orders"))
   private val destination = Attributes(Attribute("messaging.destination.name", "orders"))
   for (
     (label, config, dimensions) <- List(
@@ -40,19 +40,20 @@ final class KafkaMetricsClientSuite extends CatsEffectSuite {
       ("disabled again", named.withPartitionIds(true).withPartitionIds(false), destination),
       (
         "template",
-        KafkaMetrics.Config.default
+        KafkaMetrics.Config
+          .default[IO](IO.raiseError[Unit](_))
           .withPartitionIds(true)
           .withDestinationMapping(_ => Some(KafkaMetrics.Destination.Template("orders-{tenant}"))),
         Attributes(Attribute("messaging.destination.template", "orders-{tenant}"))
       ),
-      ("unnamed", KafkaMetrics.Config.default.withPartitionIds(true), Attributes.empty)
+      ("unnamed", KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)).withPartitionIds(true), Attributes.empty)
     )
   ) {
     test(s"partition policy applies to all metric instruments: $label") {
       OtelJavaTestkit.inMemory[IO]().use { kit =>
         implicit val mp: MeterProvider[IO] = kit.meterProvider
         for {
-          metrics <- KafkaMetrics.create[IO](config, IO.raiseError[Unit](_))
+          metrics <- KafkaMetrics.create[IO](config)
           raw <- StubKafkaProducer.recorder[String, String]()
           _ <- metrics
             .producer(raw)
@@ -128,7 +129,7 @@ final class KafkaMetricsClientSuite extends CatsEffectSuite {
       implicit val mp: MeterProvider[IO] = kit.meterProvider
       for {
         metrics <- KafkaMetrics
-          .create[IO](KafkaMetrics.Config.default.withDestinationNames(Set("orders")), IO.raiseError[Unit](_))
+          .create[IO](KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)).withDestinationNames(Set("orders")))
         raw <- StubKafkaProducer.recorder[OpaqueKey, String]()
         producer = metrics.producer(raw)
         _ <- producer.produce(ProducerRecords.one(ProducerRecord("orders", new OpaqueKey("one"), "value"))).flatten
@@ -174,7 +175,7 @@ final class KafkaMetricsClientSuite extends CatsEffectSuite {
         for {
           now <- Ref.of[IO, FiniteDuration](10.seconds)
           temporal = TestTemporal(IO.pure(100.seconds), now.get)
-          metrics <- KafkaMetrics.create[IO](KafkaMetrics.Config.default, IO.raiseError[Unit](_))(temporal, mp)
+          metrics <- KafkaMetrics.create[IO](KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)))(temporal, mp)
           record = ConsumerRecord("orders", 0, 1L, new OpaqueKey("one"), "value")
           raw = StubKafkaConsumer.streaming(List(StubKafkaConsumer.committableRecord(record)))
           consumer = metrics.consumer(raw)
@@ -250,8 +251,12 @@ final class KafkaMetricsClientSuite extends CatsEffectSuite {
       for {
         reports <- Ref.of[IO, List[Throwable]](Nil)
         metrics <- KafkaMetrics.create[IO](
-          KafkaMetrics.Config.default.withDestinationMapping(_ => throw mappingError),
-          error => reports.update(error :: _) *> IO.raiseError[Unit](new IllegalStateException("diagnostic sink"))
+          KafkaMetrics.Config
+            .default[IO](IO.raiseError[Unit](_))
+            .withDestinationMapping(_ => throw mappingError)
+            .withErrorReporter(error =>
+              reports.update(error :: _) *> IO.raiseError[Unit](new IllegalStateException("diagnostic sink"))
+            )
         )
         raw <- StubKafkaProducer.recorder[OpaqueKey, String]()
         record = ConsumerRecord("orders", 0, 1L, new OpaqueKey("one"), "value")
@@ -285,7 +290,7 @@ final class KafkaMetricsClientSuite extends CatsEffectSuite {
     OtelJavaTestkit.inMemory[IO]().use { kit =>
       implicit val mp: MeterProvider[IO] = kit.meterProvider
       for {
-        metrics <- KafkaMetrics.create[IO](KafkaMetrics.Config.default, IO.raiseError[Unit](_))
+        metrics <- KafkaMetrics.create[IO](KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)))
         raw <- StubKafkaProducer.recorder[OpaqueKey, String]()
         bound = metrics.producer(TracedKafkaProducer.noop(raw))
         result <- IO(metrics.producer(TracedKafkaProducer.noop(bound))).attempt
@@ -301,7 +306,7 @@ final class KafkaMetricsClientSuite extends CatsEffectSuite {
     OtelJavaTestkit.inMemory[IO]().use { kit =>
       implicit val mp: MeterProvider[IO] = kit.meterProvider
       for {
-        metrics <- KafkaMetrics.create[IO](KafkaMetrics.Config.default, IO.raiseError[Unit](_))
+        metrics <- KafkaMetrics.create[IO](KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)))
         first = metrics.consumerMetrics(Some("first"))
         second = metrics.consumerMetrics(Some("second"))
         record = ConsumerRecord("orders", 0, 1L, new OpaqueKey("one"), "value")
@@ -354,7 +359,7 @@ final class KafkaMetricsClientSuite extends CatsEffectSuite {
     OtelJavaTestkit.inMemory[IO]().use { kit =>
       implicit val mp: MeterProvider[IO] = kit.meterProvider
       for {
-        metrics <- KafkaMetrics.create[IO](KafkaMetrics.Config.default, IO.raiseError[Unit](_))
+        metrics <- KafkaMetrics.create[IO](KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)))
         raw <- StubKafkaProducer.recorder[OpaqueKey, String]()
         operations = metrics.producerMetrics
         _ <- operations

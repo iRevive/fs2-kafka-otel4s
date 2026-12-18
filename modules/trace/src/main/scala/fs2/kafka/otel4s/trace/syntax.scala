@@ -18,12 +18,15 @@ package fs2.kafka.otel4s.trace
 
 import cats.effect.{Concurrent, Temporal}
 import cats.syntax.functor._
-import fs2.{Chunk, Stream}
+import fs2.{Chunk, Pipe, Stream}
 import fs2.kafka.KafkaProducer
 import fs2.kafka.consumer.KafkaConsumeChunk.CommitNow
-import fs2.kafka.{CommittableConsumerRecord, ConsumerRecord, KafkaConsumer}
+import fs2.kafka.{CommittableConsumerRecord, CommittableOffset, ConsumerRecord, KafkaConsumer}
 import org.typelevel.otel4s.context.ContextManager
 import org.typelevel.otel4s.trace.TracerProvider
+import fs2.kafka.otel4s.internal.KafkaCommitBatching
+
+import scala.concurrent.duration.FiniteDuration
 
 /** Stream-level syntax for binding tracing to raw consumer streams.
   */
@@ -297,6 +300,31 @@ trait KafkaProducerTracingSyntax {
 
 }
 
+/** Batches offset commits through a tracing operation handle. */
+trait ConsumerSpansSyntax {
+
+  /** Adds an explicit traced commit pipe to a consumer span handle.
+    *
+    * A batch is committed when it reaches `n` offsets or `d` elapses, following `fs2-kafka`'s `commitBatchWithin`
+    * behavior. Each original committer receives its own span-wrapped commit call. The wait for a batch does not have a
+    * span. Offset notifications do not reveal a safe record count, so commit spans keep `recordCount` unknown. Use
+    * offsets produced by the consumer described by this handle's metadata. Each commit span is a root, independent of
+    * the active span when its commit call runs. The no-op handle and disabled commit setup still commit offsets
+    * normally.
+    *
+    * This is an explicit traced pipe. The upstream `fs2.kafka.commitBatchWithin` remains available and does not add
+    * tracing by itself.
+    */
+  implicit final class ConsumerSpansOps[F[_]](private val spans: ConsumerSpans[F]) {
+
+    def commitBatchWithin(n: Int, d: FiniteDuration)(implicit
+        F: Temporal[F]
+    ): Pipe[F, CommittableOffset[F], Unit] =
+      KafkaCommitBatching.within(n, d)((offsets, commit) => spans.commitOffsets(offsets)(commit))
+
+  }
+}
+
 /** Syntax imports for producer/consumer binding and traced stream operations.
   */
 object syntax
@@ -304,3 +332,4 @@ object syntax
     with TracedKafkaConsumerStreamTracingSyntax
     with KafkaProducerStreamTracingSyntax
     with KafkaProducerTracingSyntax
+    with ConsumerSpansSyntax

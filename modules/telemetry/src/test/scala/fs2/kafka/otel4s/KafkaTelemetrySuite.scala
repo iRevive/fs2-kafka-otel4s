@@ -70,9 +70,12 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
                   consumerReads.update(_ + 1).as(ConsumerMetadata(Some("reader"), Some("workers")))
                 else metadataAccess
             }
-            configured = (if (tracing) KafkaTelemetry.Config.default else KafkaTelemetry.Config.default.withoutTracing)
+            configured =
+              (if (tracing) KafkaTelemetry.Config.default(KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)))
+               else
+                 KafkaTelemetry.Config.default(KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_))).withoutTracing)
             config = if (metrics) configured else configured.withoutMetrics
-            telemetry <- KafkaTelemetry.create[IO](config, IO.raiseError[Unit](_))
+            telemetry <- KafkaTelemetry.create[IO](config)
             producer <- StubKafkaProducer.recorder[String, String]()
             _ <- signal match {
               case "tracing" =>
@@ -158,13 +161,12 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
         implicit val tp: TracerProvider[IO] = if (tracing) kit.tracerProvider else null
         implicit val mp: MeterProvider[IO] = if (metrics) kit.meterProvider else null
         implicit val cm: ContextManager[IO] = kit.contextManager
-        val tracingConfig = if (tracing) KafkaTelemetry.Config.default else KafkaTelemetry.Config.default.withoutTracing
+        val tracingConfig =
+          if (tracing) KafkaTelemetry.Config.default(KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)))
+          else KafkaTelemetry.Config.default(KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_))).withoutTracing
         val config = if (metrics) tracingConfig else tracingConfig.withoutMetrics
         for {
-          telemetry <- KafkaTelemetry.create[IO](
-            config,
-            IO.raiseError[Unit](_)
-          )
+          telemetry <- KafkaTelemetry.create[IO](config)
           raw <- StubKafkaProducer.recorder[String, String]()
           producer: TracedKafkaProducer[IO, String, String] = telemetry.producer(raw)
           record <- producer.injectHeaders(ProducerRecord("orders", "key", "value"))
@@ -215,9 +217,11 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
       implicit val cm: ContextManager[IO] = kit.contextManager
       final class OpaqueKey
       for {
-        telemetry <- KafkaTelemetry.create[IO](KafkaTelemetry.Config.default, IO.raiseError[Unit](_))
+        telemetry <- KafkaTelemetry.create[IO](
+          KafkaTelemetry.Config.default(KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)))
+        )
         tracer <- KafkaTracer.create[IO](KafkaTracer.Config.default)
-        metrics <- KafkaMetrics.create[IO](KafkaMetrics.Config.default, IO.raiseError[Unit](_))
+        metrics <- KafkaMetrics.create[IO](KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)))
         raw <- StubKafkaProducer.recorder[String, String]()
         bound = telemetry.producer(raw)
         plain = bound.withSerializers(Serializer.asNull[IO, Int], Serializer.asNull[IO, String])
@@ -322,7 +326,9 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
           override def partitionsFor(topic: String): IO[List[org.apache.kafka.common.PartitionInfo]] =
             events.update(_ :+ topic).as(Nil)
         }
-        telemetry <- KafkaTelemetry.create[IO](KafkaTelemetry.Config.default, IO.raiseError[Unit](_))
+        telemetry <- KafkaTelemetry.create[IO](
+          KafkaTelemetry.Config.default(KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)))
+        )
         producer: KafkaProducer.WithSettings[IO, String, String] = telemetry.producer(raw)
         _ <- producer.initTransactions
         _ <- producer.transaction.use(_ => producer.sendOffsetsToTransaction(offsets, group))
@@ -351,11 +357,17 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
           for {
             now <- Ref.of[IO, FiniteDuration](10.seconds)
             temporal = TestTemporal(now.get.map(_ + 90.seconds), now.get)
-            config = (if (tracing) KafkaTelemetry.Config.default else KafkaTelemetry.Config.default.withoutTracing)
+            config =
+              (if (tracing) KafkaTelemetry.Config.default(KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)))
+               else
+                 KafkaTelemetry.Config.default(KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_))).withoutTracing)
             configured =
-              if (metrics) config.withMetrics(KafkaMetrics.Config.default.withDestinationNames(Set("orders")))
+              if (metrics)
+                config.withMetrics(
+                  KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)).withDestinationNames(Set("orders"))
+                )
               else config.withoutMetrics
-            telemetry <- KafkaTelemetry.create[IO](configured, IO.raiseError[Unit](_))(temporal, tp, mp, cm)
+            telemetry <- KafkaTelemetry.create[IO](configured)(temporal, tp, mp, cm)
             producer <- StubKafkaProducer.recorder[String, String]()
             records = ProducerRecords.one(ProducerRecord("orders", "key", "value"))
             await <-
@@ -444,7 +456,12 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
       for {
         errors <- Ref.of[IO, List[Throwable]](Nil)
         metrics <- KafkaMetrics
-          .create[IO](KafkaMetrics.Config.default.withDestinationMapping(_ => throw error), e => errors.update(e :: _))
+          .create[IO](
+            KafkaMetrics.Config
+              .default[IO](IO.raiseError[Unit](_))
+              .withDestinationMapping(_ => throw error)
+              .withErrorReporter(e => errors.update(e :: _))
+          )
         result <- metrics.consumerMetrics(None).process(ConsumerRecord("orders", 0, 1L, "key", "value"))(IO.pure(42))
         reported <- errors.get
         collected <- kit.collectMetrics
@@ -482,7 +499,12 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
             wall <- Ref.of[IO, FiniteDuration](100.seconds)
             temporal = TestTemporal(wall.get, now.get)
             telemetry <- KafkaTelemetry
-              .create[IO](KafkaTelemetry.Config.default, IO.raiseError[Unit](_))(temporal, tp, mp, cm)
+              .create[IO](KafkaTelemetry.Config.default(KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_))))(
+                temporal,
+                tp,
+                mp,
+                cm
+              )
             work = wall.set(wallEnd) *> now.set(12.seconds) *> (outcome match {
               case "error"  => IO.raiseError[Unit](failure)
               case "cancel" => IO.canceled *> IO.never[Unit]
@@ -553,9 +575,12 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
       implicit val mp: MeterProvider[IO] = kit.meterProvider
       for {
         errors <- Ref.of[IO, Int](0)
-        config = KafkaMetrics.Config.default.withoutSends.withoutSentCounts
+        config = KafkaMetrics.Config
+          .default[IO](IO.raiseError[Unit](_))
+          .withoutSends
+          .withoutSentCounts
           .withDestinationMapping(_ => throw new IllegalStateException("disabled mapper"))
-        metrics <- KafkaMetrics.create[IO](config, _ => errors.update(_ + 1))
+        metrics <- KafkaMetrics.create[IO](config.withErrorReporter(_ => errors.update(_ + 1)))
         producer <- StubKafkaProducer.recorder[String, String]()
         await <- metrics.producerMetrics.produce(ProducerRecords.one(ProducerRecord("orders", "key", "value")))(
           producer.produce
@@ -582,11 +607,13 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
         val producerMetadata = new ProducerMetadata.Provider[IO] {
           def get: IO[ProducerMetadata] = IO.raiseError(new IllegalStateException("unexpected metadata"))
         }
-        val tracingConfig = if (tracing) KafkaTelemetry.Config.default else KafkaTelemetry.Config.default.withoutTracing
+        val tracingConfig =
+          if (tracing) KafkaTelemetry.Config.default(KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)))
+          else KafkaTelemetry.Config.default(KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_))).withoutTracing
         val config = if (metrics) tracingConfig else tracingConfig.withoutMetrics
         for {
           calls <- Ref.of[IO, Int](0)
-          telemetry <- KafkaTelemetry.create[IO](config, IO.raiseError[Unit](_))
+          telemetry <- KafkaTelemetry.create[IO](config)
           consumer = telemetry.consumerTelemetry(consumerMetadata)
           _ <- consumer.processBatch(fs2.Chunk.empty[ConsumerRecord[String, String]])(calls.update(_ + 1))
           _ <- consumer.receive(fs2.Chunk.empty[ConsumerRecord[String, String]])(calls.update(_ + 1))
@@ -621,11 +648,13 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
         implicit val tp: TracerProvider[IO] = kit.tracerProvider
         implicit val mp: MeterProvider[IO] = kit.meterProvider
         implicit val cm: ContextManager[IO] = kit.contextManager
-        val tracingConfig = if (tracing) KafkaTelemetry.Config.default else KafkaTelemetry.Config.default.withoutTracing
+        val tracingConfig =
+          if (tracing) KafkaTelemetry.Config.default(KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)))
+          else KafkaTelemetry.Config.default(KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_))).withoutTracing
         val config = if (metrics) tracingConfig else tracingConfig.withoutMetrics
         for {
           calls <- Ref.of[IO, Int](0)
-          telemetry <- KafkaTelemetry.create[IO](config, IO.raiseError[Unit](_))
+          telemetry <- KafkaTelemetry.create[IO](config)
           operations = telemetry.consumerTelemetry(
             ConsumerMetadata.Provider.constant[IO](ConsumerMetadata(None, Some("workers")))
           )
@@ -699,9 +728,16 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
       for {
         calls <- Ref.of[IO, Int](0)
         telemetry <- KafkaTelemetry.create[IO](
-          KafkaTelemetry.Config.default.withoutTracing
-            .withMetrics(KafkaMetrics.Config.default.withoutProcessing.withoutCommits.withoutDeliveryCounts),
-          IO.raiseError[Unit](_)
+          KafkaTelemetry.Config
+            .default(KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)))
+            .withoutTracing
+            .withMetrics(
+              KafkaMetrics.Config
+                .default[IO](IO.raiseError[Unit](_))
+                .withoutProcessing
+                .withoutCommits
+                .withoutDeliveryCounts
+            )
         )
         operations = telemetry.consumerTelemetry(metadata)
         record = ConsumerRecord("orders", 0, 1L, "key", "value")

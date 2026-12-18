@@ -16,7 +16,7 @@
 
 package fs2.kafka.otel4s
 
-import cats.effect.IO
+import cats.effect.{IO, Ref}
 import fs2.Chunk
 import fs2.kafka._
 import fs2.kafka.otel4s.metrics.KafkaMetrics
@@ -35,9 +35,9 @@ final class KafkaTelemetryRegressionSuite extends KafkaTracingTestSupport {
       implicit val mp: MeterProvider[IO] = kit.meterProvider
       for {
         metrics <- KafkaMetrics.create[IO](
-          KafkaMetrics.Config.default
-            .withDestinationMapping(_ => Some(KafkaMetrics.Destination.Template("orders-{tenant}"))),
-          IO.raiseError[Unit](_)
+          KafkaMetrics.Config
+            .default[IO](IO.raiseError[Unit](_))
+            .withDestinationMapping(_ => Some(KafkaMetrics.Destination.Template("orders-{tenant}")))
         )
         _ <- metrics
           .consumerMetrics(None)
@@ -73,11 +73,12 @@ final class KafkaTelemetryRegressionSuite extends KafkaTracingTestSupport {
       implicit val tp: TracerProvider[IO] = kit.tracerProvider
       implicit val cm: ContextManager[IO] = kit.contextManager
       implicit val mp: MeterProvider[IO] = kit.meterProvider
-      val config = KafkaTelemetry.Config.default
+      val config = KafkaTelemetry.Config
+        .default(KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)))
         .withTracing(KafkaTracer.Config.default.withServerAddress("old", Some(1234)))
         .withServerAddress("new", None)
       for {
-        telemetry <- KafkaTelemetry.create[IO](config, IO.raiseError[Unit](_))
+        telemetry <- KafkaTelemetry.create[IO](config)
         _ <- telemetry
           .consumer(StubKafkaConsumer.metadataOnly[String, String]())
           .process(ConsumerRecord("orders", 0, 1L, "key", "value"))(IO.unit)
@@ -113,8 +114,10 @@ final class KafkaTelemetryRegressionSuite extends KafkaTracingTestSupport {
       for {
         metrics <- KafkaMetrics
           .create[IO](
-            KafkaMetrics.Config.default.withDestinationNames(Set("orders")).withPartitionIds(true),
-            IO.raiseError[Unit](_)
+            KafkaMetrics.Config
+              .default[IO](IO.raiseError[Unit](_))
+              .withDestinationNames(Set("orders"))
+              .withPartitionIds(true)
           )
         producer = StubKafkaProducer.metadataOnly[String, String]()
         await <- metrics.producerMetrics.produce(ProducerRecords.one(ProducerRecord("orders", "key", "value")))(
@@ -152,7 +155,7 @@ final class KafkaTelemetryRegressionSuite extends KafkaTracingTestSupport {
     test(s"multi-topic operations omit ambiguous destination projection: $mapping") {
       OtelJavaTestkit.inMemory[IO]().use { kit =>
         implicit val mp: MeterProvider[IO] = kit.meterProvider
-        val config = KafkaMetrics.Config.default.withDestinationMapping { topic =>
+        val config = KafkaMetrics.Config.default[IO](IO.raiseError[Unit](_)).withDestinationMapping { topic =>
           mapping match {
             case "unmapped" if topic == "orders-a" => None
             case "unmapped"                        => Some(KafkaMetrics.Destination.Template("orders-{tenant}"))
@@ -161,7 +164,7 @@ final class KafkaTelemetryRegressionSuite extends KafkaTracingTestSupport {
           }
         }
         for {
-          metrics <- KafkaMetrics.create[IO](config, IO.raiseError[Unit](_))
+          metrics <- KafkaMetrics.create[IO](config)
           _ <- metrics
             .consumerMetrics(None)
             .processBatch(
@@ -190,6 +193,49 @@ final class KafkaTelemetryRegressionSuite extends KafkaTracingTestSupport {
         ) match {
           case Right(_)     => ()
           case Left(errors) => fail(MetricExpectations.format(errors))
+        }
+      }
+    }
+  }
+
+  for (combined <- List(true, false); replace <- List(true, false)) {
+    test(s"resource factories use the metrics configuration's reporter: combined=$combined replace=$replace") {
+      OtelJavaTestkit.inMemory[IO]().use { kit =>
+        implicit val mp: MeterProvider[IO] = kit.meterProvider
+        implicit val tp: TracerProvider[IO] = kit.tracerProvider
+        implicit val cm: ContextManager[IO] = kit.contextManager
+        val failure = new IllegalArgumentException("destination mapping")
+        val record = ConsumerRecord("orders", 0, 1L, "key", "value")
+        for {
+          reports <- Ref.of[IO, Vector[(String, Throwable)]](Vector.empty)
+          initial = KafkaMetrics.Config.default[IO](error => reports.update(_ :+ ("original" -> error)))
+          reportedConfig =
+            if (replace) initial.withErrorReporter(error => reports.update(_ :+ ("replacement" -> error)))
+            else initial
+          config = reportedConfig
+            .withDestinationMapping(_ => throw failure)
+            .withServerAddress("kafka.internal", Some(9092))
+          result <-
+            if (combined)
+              KafkaTelemetry
+                .resource[IO](KafkaTelemetry.Config.default(config))
+                .use(
+                  _.consumerTelemetry(ConsumerMetadata.Provider.constant[IO](ConsumerMetadata(None, None)))
+                    .process(record)(IO.pure(42))
+                )
+            else KafkaMetrics.resource[IO](config).use(_.consumerMetrics(None).process(record)(IO.pure(42)))
+          reported <- reports.get
+          spans <- kit.finishedSpans
+          measurements <- kit.collectMetrics
+        } yield {
+          assertEquals(result, 42)
+          assertEquals(reported, Vector((if (replace) "replacement" else "original") -> failure))
+          assertExpected(
+            spans,
+            if (combined) TraceForestExpectation.unordered(root(SpanExpectation.consumer("process orders")))
+            else TraceForestExpectation.empty
+          )
+          assertEquals(MetricExpectations.checkAll(measurements, Nil), Right(()))
         }
       }
     }

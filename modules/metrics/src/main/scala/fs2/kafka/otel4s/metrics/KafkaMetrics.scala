@@ -63,7 +63,8 @@ object KafkaMetrics {
     * bounded names or provide a low-cardinality template mapping. Partition IDs are independently opt-in. No arbitrary
     * span attributes are accepted.
     */
-  sealed trait Config {
+  sealed trait Config[F[_]] {
+    private[otel4s] def reportError: Throwable => F[Unit]
     private[otel4s] def processEnabled: Boolean
     private[otel4s] def sendEnabled: Boolean
     private[otel4s] def commitEnabled: Boolean
@@ -73,26 +74,34 @@ object KafkaMetrics {
     private[otel4s] def destination: String => Option[Destination]
     private[otel4s] def serverAddress: Option[String]
     private[otel4s] def serverPort: Option[Int]
-    def withoutProcessing: Config
+
+    /** Replaces the diagnostic sink for contained metric recording failures. Use a bounded sink independent of these
+      * instruments. Reporting failures are contained too; instrument acquisition failures remain visible.
+      */
+    def withErrorReporter(reportError: Throwable => F[Unit]): Config[F]
+    def withoutProcessing: Config[F]
 
     /** Disables logical send duration recording; sent counts are controlled separately by [[withoutSentCounts]]. */
-    def withoutSends: Config
-    def withoutCommits: Config
-    def withoutDeliveryCounts: Config
-    def withoutSentCounts: Config
-    def withDestinationMapping(mapping: String => Option[Destination]): Config
-    def withDestinationNames(topics: Set[String]): Config =
+    def withoutSends: Config[F]
+    def withoutCommits: Config[F]
+    def withoutDeliveryCounts: Config[F]
+    def withoutSentCounts: Config[F]
+    def withDestinationMapping(mapping: String => Option[Destination]): Config[F]
+    def withDestinationNames(topics: Set[String]): Config[F] =
       withDestinationMapping(topic => Option.when(topics(topic))(Destination.Name(topic)))
 
     /** Includes uniquely known partition IDs alongside concrete destination names when enabled. Disabled by default;
       * unnamed destinations and destination templates never include partition IDs.
       */
-    def withPartitionIds(enabled: Boolean): Config
-    def withServerAddress(address: String, port: Option[Int]): Config
+    def withPartitionIds(enabled: Boolean): Config[F]
+    def withServerAddress(address: String, port: Option[Int]): Config[F]
   }
   object Config {
-    val default: Config = Impl(true, true, true, true, true, false, _ => None, None, None)
-    private final case class Impl(
+
+    /** Enables the default metric policies with an application-owned, effectful diagnostic sink. */
+    def default[F[_]](reportError: Throwable => F[Unit]): Config[F] =
+      Impl(true, true, true, true, true, false, _ => None, None, None, reportError)
+    private final case class Impl[F[_]](
         processEnabled: Boolean,
         sendEnabled: Boolean,
         commitEnabled: Boolean,
@@ -101,40 +110,40 @@ object KafkaMetrics {
         partitionIdsEnabled: Boolean,
         destination: String => Option[Destination],
         serverAddress: Option[String],
-        serverPort: Option[Int]
-    ) extends Config {
-      def withoutProcessing: Config = copy(processEnabled = false)
-      def withoutSends: Config = copy(sendEnabled = false)
-      def withoutCommits: Config = copy(commitEnabled = false)
-      def withoutDeliveryCounts: Config = copy(deliveryEnabled = false)
-      def withoutSentCounts: Config = copy(attemptsEnabled = false)
-      def withDestinationMapping(mapping: String => Option[Destination]): Config = copy(destination = mapping)
-      def withPartitionIds(enabled: Boolean): Config = copy(partitionIdsEnabled = enabled)
-      def withServerAddress(address: String, port: Option[Int]): Config =
+        serverPort: Option[Int],
+        reportError: Throwable => F[Unit]
+    ) extends Config[F] {
+      def withErrorReporter(reportError: Throwable => F[Unit]): Config[F] = copy(reportError = reportError)
+      def withoutProcessing: Config[F] = copy(processEnabled = false)
+      def withoutSends: Config[F] = copy(sendEnabled = false)
+      def withoutCommits: Config[F] = copy(commitEnabled = false)
+      def withoutDeliveryCounts: Config[F] = copy(deliveryEnabled = false)
+      def withoutSentCounts: Config[F] = copy(attemptsEnabled = false)
+      def withDestinationMapping(mapping: String => Option[Destination]): Config[F] = copy(destination = mapping)
+      def withPartitionIds(enabled: Boolean): Config[F] = copy(partitionIdsEnabled = enabled)
+      def withServerAddress(address: String, port: Option[Int]): Config[F] =
         copy(serverAddress = Some(address), serverPort = port)
     }
   }
 
   def create[F[_]: Temporal: MeterProvider](
-      config: Config,
-      reportError: Throwable => F[Unit]
+      config: Config[F]
   ): F[KafkaMetrics[F]] =
     MeterProvider[F]
       .meter("fs2.kafka")
       .withVersion(BuildInfo.version)
       .get
-      .flatMap(meter => MessagingMetrics.create(meter, reportError))
+      .flatMap(meter => MessagingMetrics.create(meter, config.reportError))
       .map(new Impl[F](_, config))
 
   def resource[F[_]: Temporal: MeterProvider](
-      config: Config,
-      reportError: Throwable => F[Unit]
+      config: Config[F]
   ): Resource[F, KafkaMetrics[F]] =
-    Resource.eval(create(config, reportError))
+    Resource.eval(create(config))
 
   private final class Impl[F[_]: Temporal](
       metrics: MessagingMetrics[F],
-      config: Config
+      config: Config[F]
   ) extends KafkaMetrics[F] {
     private val dimensionPolicy = new MetricDimensionPolicy(config)
 

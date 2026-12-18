@@ -16,24 +16,25 @@ import org.typelevel.otel4s.context.ContextManager
 import org.typelevel.otel4s.metrics.MeterProvider
 import org.typelevel.otel4s.trace.TracerProvider
 
-val metricsConfig = KafkaMetrics.Config.default
+val metricsConfig = KafkaMetrics.Config.default[IO](error => IO.println(s"Telemetry recording failed: $error"))
   .withDestinationNames(Set("orders"))
 
 // Optional partition detail; topic names alone do not enable it.
 val partitionMetricsConfig = metricsConfig.withPartitionIds(true)
 
-val telemetryConfig = KafkaTelemetry.Config.default
-  .withMetrics(metricsConfig)
+val telemetryConfig = KafkaTelemetry.Config.default(metricsConfig)
   .withServerAddress("kafka.internal", Some(9092))
 
 def consume(consumer: KafkaConsumer[IO, String, String])(
     implicit tp: TracerProvider[IO], mp: MeterProvider[IO], cm: ContextManager[IO]
 ): IO[Nothing] =
-  KafkaTelemetry.create[IO](telemetryConfig, error => IO.println(s"Telemetry recording failed: $error"))
+  KafkaTelemetry.create[IO](telemetryConfig)
     .flatMap(_.consumer(consumer).consumeRecord(record => IO.println(record.value)))
 ```
 
-`Config.default` enables tracing and metrics. `withoutTracing` and `withoutMetrics`
+`KafkaMetrics.Config.default[IO](reportError)` requires an effectful diagnostic sink.
+Use `withErrorReporter` to replace it. `KafkaTelemetry.Config.default(metricsConfig)`
+enables tracing and metrics. `withoutTracing` and `withoutMetrics`
 disable signals independently; disabled providers are not initialized. This factory
 still requires both provider capabilities and key rendering evidence statically.
 Use the standalone factories if those capabilities are unavailable.
@@ -72,6 +73,52 @@ operations plus explicit `process`, `processBatch`, `receive`, and `commitOffset
 primitives. Managed consumption records delivery, ends receive, processes, and
 commits after success. Primitive processing does not invent delivery or commits.
 Do not wrap the same delivery in another `receive` call.
+
+## Stream and producer syntax
+
+Use `fs2.kafka.otel4s.metrics.syntax._` for `.withMetrics(...)`, or
+`fs2.kafka.otel4s.syntax._` for `.instrumented(...)`. Both bind raw producers,
+streams of raw producers, and streams of raw consumers. Pass a reusable factory
+or its configuration; configuration overloads create one factory per stream
+evaluation. Metrics binding requires no tracer, context manager, or key renderer.
+
+| Operation on a stream of bound consumers | Metrics syntax | Combined syntax |
+| --- | --- | --- |
+| Process chunks and commit | `consumeChunkMetered(f)` | `consumeChunkInstrumented(f)` |
+| Process records and commit | `consumeRecordMetered(f)` | `consumeRecordInstrumented(f)` |
+| Emit callback results without committing | `recordsMetered(f)` | `recordsInstrumented(f)` |
+
+These methods delegate to the bound handle and preserve its configured signals.
+The suffix distinguishes them from upstream consumption methods. All syntax
+imports can coexist with `fs2.kafka.otel4s.trace.syntax._`.
+
+```scala mdoc:silent
+import fs2.Stream
+import fs2.kafka.otel4s.syntax._
+import fs2.kafka.otel4s.metrics.syntax._
+
+def consumeStreamWithTelemetry(consumers: Stream[IO, KafkaConsumer[IO, String, String]])(
+    implicit tp: TracerProvider[IO], mp: MeterProvider[IO], cm: ContextManager[IO]
+): IO[Nothing] =
+  consumers.instrumented(telemetryConfig)
+    .consumeRecordInstrumented(record => IO.println(record.value))
+
+def consumeStreamWithMetrics(consumers: Stream[IO, KafkaConsumer[IO, String, String]])(
+    implicit mp: MeterProvider[IO]
+): IO[Nothing] =
+  consumers.withMetrics(metricsConfig)
+    .consumeRecordMetered(record => IO.println(record.value))
+
+def producerWithTelemetry(
+    producer: KafkaProducer.WithSettings[IO, String, String],
+    telemetry: KafkaTelemetry[IO]
+) = producer.instrumented(telemetry)
+
+def producerWithMetrics(
+    producer: KafkaProducer.WithSettings[IO, String, String],
+    metrics: KafkaMetrics[IO]
+) = producer.withMetrics(metrics)
+```
 
 ## Caller-owned operations
 
@@ -151,7 +198,7 @@ This path requires neither tracing, a context manager, nor `KafkaMessageKey`.
 def processOnly(record: ConsumerRecord[String, String])(
     implicit mp: MeterProvider[IO]
 ): IO[Unit] =
-  KafkaMetrics.create[IO](metricsConfig, error => IO.println(s"Telemetry recording failed: $error"))
+  KafkaMetrics.create[IO](metricsConfig .withErrorReporter(error => IO.println(s"Telemetry recording failed: $error")))
     .flatMap(_.consumerMetrics(Some("orders-workers")).process(record)(IO.println(record.value)))
 ```
 
@@ -171,7 +218,7 @@ rendering evidence:
 def consumeMetricsOnly(consumer: KafkaConsumer[IO, String, String])(
     implicit mp: MeterProvider[IO]
 ): IO[Nothing] =
-  KafkaMetrics.create[IO](metricsConfig, error => IO.println(s"Telemetry recording failed: $error"))
+  KafkaMetrics.create[IO](metricsConfig .withErrorReporter(error => IO.println(s"Telemetry recording failed: $error")))
     .flatMap(_.consumer(consumer).consumeRecord(record => IO.println(record.value)))
 ```
 
