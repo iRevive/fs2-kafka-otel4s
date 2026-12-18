@@ -39,7 +39,7 @@ def sendOrder(implicit contextManager: ContextManager[IO], tracerProvider: Trace
 
 Use `.produce(records).flatten` to submit records and wait for Kafka to acknowledge them.
 The send span ends after acknowledgment. If the returned acknowledgment is evaluated repeatedly
-or concurrently, the underlying effect runs each time and the send span is finalized once.
+or concurrently, the underlying effect runs each time. Only the first terminal outcome annotates and finalizes the send span.
 
 Use the [interactive guide](../interactive-guides/producer-tracing.md) to compare spans and outgoing headers.
 

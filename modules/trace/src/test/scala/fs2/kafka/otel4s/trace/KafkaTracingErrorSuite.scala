@@ -21,6 +21,7 @@ import cats.mtl.LiftKind
 import cats.{Applicative, ~>}
 import fs2.Chunk
 import fs2.kafka.{ProducerRecord, ProducerRecords}
+import fs2.kafka.otel4s.trace.internal.ProducerTracing
 import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator
 import io.opentelemetry.context.Context
 import io.opentelemetry.context.propagation.{TextMapGetter => JTextMapGetter, TextMapPropagator, TextMapSetter}
@@ -256,8 +257,10 @@ final class KafkaTracingErrorSuite extends KafkaTracingTestSupport {
         )
         implicit val contextManager: ContextManager[IO] = testkit.contextManager
         val spans = ProducerSpans[IO](
-          ProducerMetadata.Provider.constant[IO](ProducerMetadata(None)),
-          KafkaTracer.Config.default
+          new ProducerTracing[IO](
+            ProducerMetadata.Provider.constant[IO](ProducerMetadata(None)),
+            KafkaTracer.Config.default
+          )
         )
         for {
           fiber <- spans

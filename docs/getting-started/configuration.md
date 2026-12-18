@@ -128,7 +128,7 @@ The commit batching method requires `Temporal` for timed flushes and derives `Pa
 ## Producer acknowledgment
 
 `KafkaTracer.create`, `KafkaTracer.resource`, and `.traced(config)` require an implicit
-`ContextManager[F]` and `TracerProvider[F]`. Get both from the same otel4s instance:
+`Temporal[F]`, `ContextManager[F]` and `TracerProvider[F]`. Obtain the context manager and tracer provider from the same otel4s instance:
 
 ```scala
 implicit val tracerProvider: TracerProvider[IO] = otel4s.tracerProvider
