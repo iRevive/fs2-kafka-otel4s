@@ -16,7 +16,7 @@
 
 package fs2.kafka.otel4s.trace
 
-import fs2.kafka.otel4s.internal.{KafkaObservation, KafkaProducerBinding, KafkaProducerClient, KafkaProducerDelegate}
+import fs2.kafka.otel4s.internal.{KafkaProducerBinding, KafkaProducerClient, KafkaProducerDelegate}
 
 import cats.Applicative
 import cats.effect.Temporal
@@ -39,7 +39,9 @@ import fs2.kafka.otel4s.trace.internal.KafkaTracing
   */
 trait TracedKafkaProducer[F[_], K, V] extends KafkaProducer.WithSettings[F, K, V] {
 
-  /** Configured operations using this producer's metadata, reusable with a caller-owned send boundary. */
+  /** Tracing-only operations using this producer's metadata, reusable with a caller-owned send boundary. This also
+    * applies to combined producer handles; use the combined telemetry operations to record both signals.
+    */
   def spans: ProducerSpans[F]
 
   /** Injects the current tracing context into the headers of a single record without producing it.
@@ -143,16 +145,14 @@ object TracedKafkaProducer {
 
   final private[otel4s] class Impl[F[_]: Temporal, K: KafkaMessageKey, V](
       underlying: KafkaProducer.WithSettings[F, K, V],
-      tracing: KafkaTracing[F],
-      observation: KafkaObservation[F],
+      tracing: KafkaTracing[F]
   ) extends KafkaProducerDelegate[F, K, V](underlying)
       with TracedKafkaProducer[F, K, V]
       with KafkaProducerBinding {
 
     override val spans: ProducerSpans.Impl[F] =
       ProducerSpans[F](
-        tracing.producer(ProducerMetadata.Provider.fromProducer(underlying)),
-        observation
+        tracing.producer(ProducerMetadata.Provider.fromProducer(underlying))
       )
 
     override def injectHeaders(record: ProducerRecord[K, V]): F[ProducerRecord[K, V]] =
@@ -182,8 +182,7 @@ object TracedKafkaProducer {
       import KafkaMessageKey.Noop._
       new Impl[F, K2, V2](
         underlying.withSerializers(keySerializer, valueSerializer),
-        tracing,
-        observation
+        tracing
       )
     }
 
@@ -193,8 +192,7 @@ object TracedKafkaProducer {
     ): TracedKafkaProducer[F, K2, V2] =
       new Impl[F, K2, V2](
         underlying.withSerializers(keySerializer, valueSerializer),
-        tracing,
-        observation
+        tracing
       )
 
   }

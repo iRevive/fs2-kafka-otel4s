@@ -148,7 +148,7 @@ object KafkaTelemetry {
       new KafkaProducerDelegate[F, K, V](producer) with InstrumentedKafkaProducer[F, K, V] with KafkaProducerBinding {
         val underlying: KafkaProducer.WithSettings[F, K, V] = producer
         val spans: ProducerSpans[F] =
-          prepared.fold(ProducerSpans.noop[F])(value => ProducerSpans(value, observation))
+          prepared.fold(ProducerSpans.noop[F])(value => ProducerSpans(value))
         def injectHeaders(record: ProducerRecord[K, V]): F[ProducerRecord[K, V]] =
           prepared.fold(Temporal[F].pure(record))(_.injectHeaders(record))
         def injectHeaders(records: ProducerRecords[K, V]): F[ProducerRecords[K, V]] =

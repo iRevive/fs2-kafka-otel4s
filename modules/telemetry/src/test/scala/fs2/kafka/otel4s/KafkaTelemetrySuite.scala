@@ -151,16 +151,18 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
     }
   }
 
-  for (tracing <- List(true, false)) {
-    test(s"inherited tracing helpers respect signal enablement: tracing=$tracing") {
+  for (tracing <- List(true, false); metrics <- List(true, false)) {
+    test(s"inherited producer helpers emit tracing only: tracing=$tracing metrics=$metrics") {
       OtelJavaTestkit.inMemory[IO]().use { kit =>
         // A disabled signal must not access its provider, including through inherited helpers.
         implicit val tp: TracerProvider[IO] = if (tracing) kit.tracerProvider else null
-        implicit val mp: MeterProvider[IO] = kit.meterProvider
+        implicit val mp: MeterProvider[IO] = if (metrics) kit.meterProvider else null
         implicit val cm: ContextManager[IO] = kit.contextManager
+        val tracingConfig = if (tracing) KafkaTelemetry.Config.default else KafkaTelemetry.Config.default.withoutTracing
+        val config = if (metrics) tracingConfig else tracingConfig.withoutMetrics
         for {
           telemetry <- KafkaTelemetry.create[IO](
-            if (tracing) KafkaTelemetry.Config.default else KafkaTelemetry.Config.default.withoutTracing,
+            config,
             IO.raiseError[Unit](_)
           )
           raw <- StubKafkaProducer.recorder[String, String]()
@@ -168,10 +170,12 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
           record <- producer.injectHeaders(ProducerRecord("orders", "key", "value"))
           records <- producer.injectHeaders(ProducerRecords.one(record))
           _ <- producer.spans.produce(records)(raw.produce).flatten
+          helperMetrics <- kit.collectMetrics
           _ <- producer.produce(records).flatten
           spans <- kit.finishedSpans
           measurements <- kit.collectMetrics
         } yield {
+          assertEquals(MetricExpectations.checkAll(helperMetrics, Nil), Right(()))
           assertExpected(
             spans,
             if (tracing)
@@ -184,16 +188,18 @@ final class KafkaTelemetrySuite extends KafkaTracingTestSupport {
           assertEquals(
             MetricExpectations.checkAll(
               measurements,
-              List(
-                MetricExpectation
-                  .histogram("messaging.client.operation.duration")
-                  .exactlyPoints(
-                    PointExpectation.histogram.count(if (tracing) 2 else 1)
-                  ),
-                MetricExpectation
-                  .sum[Long]("messaging.client.sent.messages")
-                  .exactlyPoints(PointExpectation.numeric(if (tracing) 2L else 1L))
-              )
+              if (metrics)
+                List(
+                  MetricExpectation
+                    .histogram("messaging.client.operation.duration")
+                    .exactlyPoints(
+                      PointExpectation.histogram.count(1)
+                    ),
+                  MetricExpectation
+                    .sum[Long]("messaging.client.sent.messages")
+                    .exactlyPoints(PointExpectation.numeric(1L))
+                )
+              else Nil
             ),
             Right(())
           )

@@ -140,6 +140,9 @@ business effects through without recording it or enabling the other signal.
 Tracing-only operations do not record metrics; metrics-only operations do not create
 spans or inject headers and require no key renderer. Use the `*Telemetry` operations
 when both signals should observe the same operation through one lifecycle.
+The bound producer's `.spans` handle is also tracing-only, including on an
+`InstrumentedKafkaProducer`. For caller-owned sends that need both signals, use
+`telemetry.producerTelemetry(metadata).produce(records)(send)`.
 
 Metrics-only handles require no tracer, context manager, key renderer, or tracing
 metadata provider. Combined handles accept the existing `ProducerMetadata.Provider`

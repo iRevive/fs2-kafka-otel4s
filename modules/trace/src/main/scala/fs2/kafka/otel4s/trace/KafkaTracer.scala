@@ -24,7 +24,7 @@ import org.typelevel.otel4s.semconv.attributes.{ErrorAttributes, ServerAttribute
 import org.typelevel.otel4s.context.ContextManager
 import org.typelevel.otel4s.trace.{SpanFinalizer, StatusCode, TracerProvider}
 import fs2.kafka.otel4s.trace.internal.KafkaTracing
-import fs2.kafka.otel4s.internal.{KafkaObservation, OperationOutcome}
+import fs2.kafka.otel4s.internal.OperationOutcome
 import org.typelevel.otel4s.{Attribute, Attributes}
 
 /** A [[KafkaTracer]] is created from an otel4s [[org.typelevel.otel4s.trace.TracerProvider]] using an instrumentation
@@ -488,8 +488,7 @@ object KafkaTracer {
     ): TracedKafkaProducer[F, K, V] =
       new TracedKafkaProducer.Impl[F, K, V](
         producer,
-        tracing,
-        KafkaObservation.noop[F]
+        tracing
       )
 
     override def consumer[K: KafkaMessageKey, V](
@@ -501,7 +500,7 @@ object KafkaTracer {
       )
 
     override def producerSpans(metadata: ProducerMetadata.Provider[F]): ProducerSpans[F] =
-      ProducerSpans[F](tracing.producer(metadata), KafkaObservation.noop[F])
+      ProducerSpans[F](tracing.producer(metadata))
 
     override def consumerSpans(metadata: ConsumerMetadata.Provider[F]): ConsumerSpans[F] =
       ConsumerSpans[F](metadata, tracing.consumer)

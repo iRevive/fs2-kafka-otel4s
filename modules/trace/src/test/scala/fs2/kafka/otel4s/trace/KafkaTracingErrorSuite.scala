@@ -259,8 +259,7 @@ final class KafkaTracingErrorSuite extends KafkaTracingTestSupport {
           new fs2.kafka.otel4s.trace.internal.ProducerTracing[IO](
             ProducerMetadata.Provider.constant[IO](ProducerMetadata(None)),
             KafkaTracer.Config.default
-          ),
-          fs2.kafka.otel4s.internal.KafkaObservation.noop[IO]
+          )
         )
         for {
           fiber <- spans

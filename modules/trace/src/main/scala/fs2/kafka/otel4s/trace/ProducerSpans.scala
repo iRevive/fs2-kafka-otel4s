@@ -23,9 +23,10 @@ import fs2.kafka.otel4s.trace.internal.ProducerTracing
 
 /** Configured producer tracing operations independent of a live Kafka producer.
   *
-  * Uses the same span policy, batch mode, header preservation, and result attributes as [[TracedKafkaProducer]].
-  * Suppressing send spans retains header propagation and configured per-record create spans. A noop handle calls the
-  * callback directly without propagation or metadata lookup.
+  * Emits tracing only, including when accessed through a combined producer. Uses the same span policy, batch mode,
+  * header preservation, and result attributes as [[TracedKafkaProducer]]. Suppressing send spans retains header
+  * propagation and configured per-record create spans. A noop handle calls the callback directly without propagation or
+  * metadata lookup.
   */
 sealed trait ProducerSpans[F[_]] {
 
@@ -54,9 +55,8 @@ sealed trait ProducerSpans[F[_]] {
 
 private[otel4s] object ProducerSpans {
   def apply[F[_]: Temporal](
-      tracing: ProducerTracing[F],
-      observation: KafkaObservation[F]
-  ): Impl[F] = new Impl(tracing, observation)
+      tracing: ProducerTracing[F]
+  ): Impl[F] = new Impl(tracing)
 
   def noop[F[_]]: ProducerSpans[F] = new Noop[F]
 
@@ -67,10 +67,9 @@ private[otel4s] object ProducerSpans {
   }
 
   private[otel4s] final class Impl[F[_]: Temporal](
-      tracing: ProducerTracing[F],
-      observation: KafkaObservation[F]
+      tracing: ProducerTracing[F]
   ) extends ProducerSpans[F] {
-    private val runner = new KafkaOperationRunner[F](observation)
+    private val runner = new KafkaOperationRunner[F](KafkaObservation.noop[F])
 
     private[trace] def injectHeaders[K, V](record: ProducerRecord[K, V]): F[ProducerRecord[K, V]] =
       tracing.injectHeaders(record)
