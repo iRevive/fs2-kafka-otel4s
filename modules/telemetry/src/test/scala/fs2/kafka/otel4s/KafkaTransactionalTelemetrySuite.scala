@@ -155,6 +155,52 @@ final class KafkaTransactionalTelemetrySuite extends KafkaTracingTestSupport {
       }
     }
   }
+  test("disabled telemetry delegates transactional operations directly to the raw producer") {
+    OtelJavaTestkit.inMemory[IO]().use { kit =>
+      implicit val tp: TracerProvider[IO] = kit.tracerProvider
+      implicit val mp: MeterProvider[IO] = kit.meterProvider
+      implicit val cm: ContextManager[IO] = kit.contextManager
+      val record = ProducerRecord("orders", "key", "value")
+      val records = ProducerRecords.one(record)
+      val offset = CommittableOffset[IO](
+        new TopicPartition("input", 0),
+        new OffsetAndMetadata(42L),
+        KafkaCommitter[IO](_ => IO.unit, IO.pure(consumerGroupMetadata("group")))
+      )
+      val transactional = Chunk.singleton(CommittableProducerRecords.one(record, offset))
+      for {
+        events <- Ref.of[IO, Vector[String]](Vector.empty)
+        settings = ProducerSettings[IO, String, String](Serializer.asNull[IO, String], Serializer.asNull[IO, String])
+        raw = new StubKafkaProducer[String, String](settings) {
+          override def produceTransactionally(
+              actual: ProducerRecords[String, String]
+          ): IO[ProducerResult[String, String]] =
+            IO(assertEquals(actual, records)) *> events.update(_ :+ "produce").as(Chunk.empty)
+          override def produceAndCommitTransactionally(
+              actual: TransactionalProducerRecords[IO, String, String]
+          ): IO[ProducerResult[String, String]] =
+            IO(assertEquals(actual, transactional)) *> events.update(_ :+ "produceAndCommit").as(Chunk.empty)
+        }
+        telemetry <- KafkaTelemetry.create[IO](
+          KafkaTelemetry.Config.default.withoutTracing.withoutMetrics,
+          IO.raiseError[Unit](_)
+        )
+        producer = telemetry.producer(raw)
+        result <- producer.produceTransactionally(records)
+        committed <- producer.produceAndCommitTransactionally(transactional)
+        recorded <- events.get
+        spans <- kit.finishedSpans
+        metrics <- kit.collectMetrics
+      } yield {
+        assertEquals(result, Chunk.empty)
+        assertEquals(committed, Chunk.empty)
+        assertEquals(recorded, Vector("produce", "produceAndCommit"))
+        assertExpected(spans, TraceForestExpectation.empty)
+        assertEquals(MetricExpectations.checkAll(metrics, Nil), Right(()))
+      }
+    }
+  }
+
   // The stub has no live Kafka consumer from which to obtain group metadata.
   @annotation.nowarn("msg=deprecated")
   private def consumerGroupMetadata(groupId: String): ConsumerGroupMetadata =

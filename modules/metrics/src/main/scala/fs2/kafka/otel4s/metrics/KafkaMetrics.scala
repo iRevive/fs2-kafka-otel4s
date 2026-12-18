@@ -137,23 +137,16 @@ object KafkaMetrics {
       config: Config
   ) extends KafkaMetrics[F] {
     def producer[K, V](raw: KafkaProducer.WithSettings[F, K, V]): KafkaProducer.WithSettings[F, K, V] =
-      new KafkaProducer.WithSettings[F, K, V] with KafkaProducerBinding {
+      new KafkaProducerDelegate[F, K, V](raw) with KafkaProducerBinding {
         private val client =
           new KafkaProducerClient[F, K, V](raw, records => producerMetrics.produce(records)(raw.produce))
-        def produce(records: ProducerRecords[K, V]): F[F[ProducerResult[K, V]]] = client.produce(records)
-        def produceTransactionally(records: ProducerRecords[K, V]): F[ProducerResult[K, V]] =
+        override def produce(records: ProducerRecords[K, V]): F[F[ProducerResult[K, V]]] = client.produce(records)
+        override def produceTransactionally(records: ProducerRecords[K, V]): F[ProducerResult[K, V]] =
           client.produceTransactionally(records)
-        def produceAndCommitTransactionally(records: TransactionalProducerRecords[F, K, V]): F[ProducerResult[K, V]] =
+        override def produceAndCommitTransactionally(
+            records: TransactionalProducerRecords[F, K, V]
+        ): F[ProducerResult[K, V]] =
           client.produceAndCommitTransactionally(records)
-        def initTransactions: F[Unit] = raw.initTransactions
-        def transaction: Resource[F, Unit] = raw.transaction
-        def sendOffsetsToTransaction(
-            offsets: Map[TopicPartition, OffsetAndMetadata],
-            group: org.apache.kafka.clients.consumer.ConsumerGroupMetadata
-        ): F[Unit] = raw.sendOffsetsToTransaction(offsets, group)
-        def metrics: F[Map[org.apache.kafka.common.MetricName, org.apache.kafka.common.Metric]] = raw.metrics
-        def partitionsFor(topic: String): F[List[org.apache.kafka.common.PartitionInfo]] = raw.partitionsFor(topic)
-        def settings: ProducerSettings[F, K, V] = raw.settings
         def withSerializers[K2, V2](
             key: KeySerializer[F, K2],
             value: ValueSerializer[F, V2]

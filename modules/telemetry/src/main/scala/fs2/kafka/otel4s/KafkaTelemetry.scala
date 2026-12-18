@@ -25,7 +25,8 @@ import fs2.kafka.otel4s.internal.{
   KafkaOperationRunner,
   KafkaConsumerOperations,
   KafkaProducerBinding,
-  KafkaProducerClient
+  KafkaProducerClient,
+  KafkaProducerDelegate
 }
 import org.apache.kafka.common.TopicPartition
 import org.apache.kafka.clients.consumer.OffsetAndMetadata
@@ -136,29 +137,30 @@ object KafkaTelemetry {
         producer: KafkaProducer.WithSettings[F, K, V]
     ): InstrumentedKafkaProducer[F, K, V] = {
       KafkaProducerClient.requireRaw(producer)
-      val traced = tracing.fold(
-        TracedKafkaProducer.noop(metrics.fold(producer)(_.producer(producer)))
-      )(value => new TracedKafkaProducer.Impl(producer, value, observation))
-      new InstrumentedKafkaProducer[F, K, V] with KafkaProducerBinding {
+      val metadata =
+        if (tracing.isDefined) ProducerMetadata.Provider.fromProducer(producer)
+        else ProducerMetadata.Provider.constant[F](ProducerMetadata(None))
+      val operations = producerTelemetry(metadata)
+      val prepared = tracing.map(_.producer(metadata))
+      val client = Option.when(tracing.nonEmpty || metrics.nonEmpty)(
+        new KafkaProducerClient[F, K, V](producer, records => operations.produce(records)(producer.produce))
+      )
+      new KafkaProducerDelegate[F, K, V](producer) with InstrumentedKafkaProducer[F, K, V] with KafkaProducerBinding {
         val underlying: KafkaProducer.WithSettings[F, K, V] = producer
-        val spans: ProducerSpans[F] = traced.spans
-        def injectHeaders(record: ProducerRecord[K, V]): F[ProducerRecord[K, V]] = traced.injectHeaders(record)
-        def injectHeaders(records: ProducerRecords[K, V]): F[ProducerRecords[K, V]] = traced.injectHeaders(records)
-        def produce(records: ProducerRecords[K, V]): F[F[ProducerResult[K, V]]] = traced.produce(records)
-        def produceTransactionally(records: ProducerRecords[K, V]): F[ProducerResult[K, V]] =
-          traced.produceTransactionally(records)
-        def produceAndCommitTransactionally(records: TransactionalProducerRecords[F, K, V]): F[ProducerResult[K, V]] =
-          traced.produceAndCommitTransactionally(records)
-        def initTransactions: F[Unit] = underlying.initTransactions
-        def transaction: Resource[F, Unit] = underlying.transaction
-        def sendOffsetsToTransaction(
-            offsets: Map[TopicPartition, OffsetAndMetadata],
-            group: org.apache.kafka.clients.consumer.ConsumerGroupMetadata
-        ): F[Unit] = underlying.sendOffsetsToTransaction(offsets, group)
-        def metrics: F[Map[org.apache.kafka.common.MetricName, org.apache.kafka.common.Metric]] = underlying.metrics
-        def partitionsFor(topic: String): F[List[org.apache.kafka.common.PartitionInfo]] =
-          underlying.partitionsFor(topic)
-        def settings: ProducerSettings[F, K, V] = underlying.settings
+        val spans: ProducerSpans[F] =
+          prepared.fold(ProducerSpans.noop[F])(value => ProducerSpans(value, observation))
+        def injectHeaders(record: ProducerRecord[K, V]): F[ProducerRecord[K, V]] =
+          prepared.fold(Temporal[F].pure(record))(_.injectHeaders(record))
+        def injectHeaders(records: ProducerRecords[K, V]): F[ProducerRecords[K, V]] =
+          prepared.fold(Temporal[F].pure(records))(_.injectHeaders(records))
+        override def produce(records: ProducerRecords[K, V]): F[F[ProducerResult[K, V]]] =
+          operations.produce(records)(underlying.produce)
+        override def produceTransactionally(records: ProducerRecords[K, V]): F[ProducerResult[K, V]] =
+          client.fold(underlying.produceTransactionally(records))(_.produceTransactionally(records))
+        override def produceAndCommitTransactionally(
+            records: TransactionalProducerRecords[F, K, V]
+        ): F[ProducerResult[K, V]] =
+          client.fold(underlying.produceAndCommitTransactionally(records))(_.produceAndCommitTransactionally(records))
         def withSerializers[K2, V2](
             key: KeySerializer[F, K2],
             value: ValueSerializer[F, V2]
