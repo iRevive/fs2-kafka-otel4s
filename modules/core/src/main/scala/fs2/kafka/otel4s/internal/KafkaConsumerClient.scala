@@ -43,29 +43,27 @@ private[otel4s] final class KafkaConsumerClient[F[_]: Concurrent, K, V](
   private implicit val parallel: Parallel[F] = spawn.parallelForGenSpawn[F, Throwable]
   def consumeChunk(
       chunkProcessor: Chunk[ConsumerRecord[K, V]] => F[CommitNow]
-  ): F[Nothing] = {
-    def handleChunk(chunk: Chunk[CommittableConsumerRecord[F, K, V]]): F[Unit] = {
-      val (offsets, records) = offsetsAndRecords(chunk)
+  ): F[Nothing] =
+    consume(records => operations.processBatch(records)(chunkProcessor(records)).void)
 
-      operations.receive(records)(Concurrent[F].unit) >> operations.processBatch(records)(
-        chunkProcessor(records)
-      ) >>
-        operations.commit(records)(offsets.commit)
-    }
+  def consumeRecord[A](recordProcessor: ConsumerRecord[K, V] => F[A]): F[Nothing] =
+    consume(_.traverseVoid(record => operations.process(record)(recordProcessor(record))))
 
-    handleChunkImpl(handleChunk)
-  }
-
-  def consumeRecord[A](recordProcessor: ConsumerRecord[K, V] => F[A]): F[Nothing] = {
+  private def consume(process: Chunk[ConsumerRecord[K, V]] => F[Unit]): F[Nothing] = {
     def handleChunk(chunk: Chunk[CommittableConsumerRecord[F, K, V]]): F[Unit] = {
       val (offsets, records) = offsetsAndRecords(chunk)
 
       operations.receive(records)(Concurrent[F].unit) >>
-        records.traverseVoid(record => operations.process(record)(recordProcessor(record))) >>
+        process(records) >>
         operations.commit(records)(offsets.commit)
     }
 
-    handleChunkImpl(handleChunk)
+    underlying.partitionedStream
+      .map(_.chunks.evalMap(handleChunk))
+      .parJoinUnbounded
+      .drain
+      .compile
+      .onlyOrError
   }
 
   private def offsetsAndRecords(
@@ -74,14 +72,6 @@ private[otel4s] final class KafkaConsumerClient[F[_]: Concurrent, K, V](
     chunk.mapAccumulate(CommittableOffsetBatch.empty[F])((offsetBatch, committableRecord) =>
       (offsetBatch.updated(committableRecord.offset), committableRecord.record)
     )
-
-  private def handleChunkImpl(handleChunk: Chunk[CommittableConsumerRecord[F, K, V]] => F[Unit]) =
-    underlying.partitionedStream
-      .map(_.chunks.evalMap(handleChunk))
-      .parJoinUnbounded
-      .drain
-      .compile
-      .onlyOrError
 
   def records[A](
       f: CommittableConsumerRecord[F, K, V] => F[A]
