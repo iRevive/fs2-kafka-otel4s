@@ -1,0 +1,84 @@
+/*
+ * Copyright 2026 Typelevel
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package fs2.kafka.otel4s.trace.internal
+
+import cats.effect.Temporal
+import cats.syntax.all._
+import fs2.Chunk
+import fs2.kafka.ConsumerRecord
+import fs2.kafka.otel4s.internal._
+import fs2.kafka.otel4s.trace.{ConsumerMetadata, KafkaMessageKey}
+import org.apache.kafka.clients.consumer.OffsetAndMetadata
+import org.apache.kafka.common.TopicPartition
+
+/** Shared consumer execution for tracing and combined telemetry facades. Empty inputs bypass metadata resolution;
+  * without tracing, metadata is resolved only when the operation has an enabled metric. Delivery counting precedes
+  * receive execution and remains independent of span creation.
+  */
+private[otel4s] abstract class ConsumerOperationExecutor[F[_]: Temporal](
+    metadata: ConsumerMetadata.Provider[F],
+    tracing: Option[ConsumerTracing[F]],
+    observation: KafkaObservation[F],
+    observesMetric: KafkaOperation => Boolean
+) {
+  private val runner = new KafkaOperationRunner[F](observation)
+
+  private def run[A](operation: KafkaOperation, dimensions: Option[String] => KafkaOperationMetadata)(
+      prepare: (ConsumerTracing[F], ConsumerMetadata) => F[Option[OperationObserver[F, A]]]
+  )(fa: F[A]): F[A] =
+    if (tracing.isEmpty && !observesMetric(operation)) fa
+    else
+      metadata.get.flatMap { resolved =>
+        val trace = tracing.traverse(value => prepare(value, resolved)).map(_.flatten)
+        runner.run(operation, dimensions(resolved.groupId), trace)(fa)
+      }
+
+  final def process[K: KafkaMessageKey, V, A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] =
+    run(KafkaOperation.Process, KafkaRecordMetadata.consumer(Chunk.singleton(record), _))((value, resolved) =>
+      value.process[K, V, A](record, resolved)
+    )(fa)
+
+  final def processBatch[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
+    if (records.isEmpty) fa
+    else
+      run(KafkaOperation.Process, KafkaRecordMetadata.consumer(records, _))((value, resolved) =>
+        value.processBatch[K, V, A](records, resolved)
+      )(fa)
+
+  final def receive[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
+    if (records.isEmpty || (tracing.isEmpty && !observesMetric(KafkaOperation.Receive))) fa
+    else
+      metadata.get.flatMap { resolved =>
+        val trace = tracing.traverse(_.receive[K, V, A](records, resolved)).map(_.flatten)
+        runner.delivered(records, resolved.groupId) *>
+          runner.run(KafkaOperation.Receive, KafkaRecordMetadata.consumer(records, resolved.groupId), trace)(fa)
+      }
+
+  final def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] =
+    if (offsets.isEmpty) fa
+    else
+      run(KafkaOperation.Commit, KafkaRecordMetadata.offsets(offsets, _))((value, resolved) =>
+        value.commitOffsets[A](offsets, resolved)
+      )(fa)
+
+  private[otel4s] final def commit[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
+    if (records.isEmpty) fa
+    else
+      run(KafkaOperation.Commit, KafkaRecordMetadata.consumer(records, _))((value, resolved) =>
+        value.commit[K, V, A](records, resolved)
+      )(fa)
+}

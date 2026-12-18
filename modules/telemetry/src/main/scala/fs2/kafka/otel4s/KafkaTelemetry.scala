@@ -23,19 +23,15 @@ import fs2.kafka._
 import fs2.kafka.otel4s.internal.{
   KafkaObservation,
   KafkaOperationRunner,
-  KafkaOperationMetadata,
-  KafkaRecordMetadata,
-  OperationObserver,
   KafkaConsumerOperations,
   KafkaProducerBinding,
-  KafkaProducerClient,
-  KafkaOperation
+  KafkaProducerClient
 }
 import org.apache.kafka.common.TopicPartition
 import org.apache.kafka.clients.consumer.OffsetAndMetadata
 import fs2.kafka.otel4s.metrics.{ConsumerMetrics, KafkaMetrics, ProducerMetrics}
 import fs2.kafka.otel4s.trace._
-import fs2.kafka.otel4s.trace.internal.{ConsumerTracing, KafkaTracing}
+import fs2.kafka.otel4s.trace.internal.{ConsumerOperationExecutor, KafkaTracing}
 import org.typelevel.otel4s.context.ContextManager
 import org.typelevel.otel4s.metrics.MeterProvider
 import org.typelevel.otel4s.trace.TracerProvider
@@ -200,63 +196,13 @@ object KafkaTelemetry {
       }
     }
 
-    def consumerTelemetry(metadata: ConsumerMetadata.Provider[F]): ConsumerTelemetry[F] = {
-      val prepared = tracing.map(_.consumer)
-      new ConsumerTelemetry[F] {
-        private def measured[A](operation: KafkaOperation)(fa: F[A])(run: ConsumerMetrics[F] => F[A]): F[A] =
-          metrics
-            .filter(_.observesConsumer(operation))
-            .fold(fa)(value => metadata.get.flatMap(m => run(value.consumerMetrics(m.groupId))))
-
-        private def run[A](operation: KafkaOperation, dimensions: Option[String] => KafkaOperationMetadata)(
-            prepare: (ConsumerTracing[F], ConsumerMetadata) => F[Option[OperationObserver[F, A]]]
-        )(fa: F[A])(measure: ConsumerMetrics[F] => F[A]): F[A] =
-          prepared match {
-            case Some(value) =>
-              metadata.get.flatMap { resolved =>
-                runner.run(operation, dimensions(resolved.groupId), prepare(value, resolved))(fa)
-              }
-            case None => measured(operation)(fa)(measure)
-          }
-
-        def process[K: KafkaMessageKey, V, A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] =
-          run(KafkaOperation.Process, KafkaRecordMetadata.consumer(Chunk.singleton(record), _))((value, resolved) =>
-            value.process[K, V, A](record, resolved)
-          )(fa)(_.process(record)(fa))
-        def processBatch[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-          if (records.isEmpty) fa
-          else
-            run(KafkaOperation.Process, KafkaRecordMetadata.consumer(records, _))((value, resolved) =>
-              value.processBatch[K, V, A](records, resolved)
-            )(fa)(_.processBatch(records)(fa))
-        def receive[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-          if (records.isEmpty) fa
-          else
-            prepared match {
-              case Some(value) =>
-                metadata.get.flatMap { resolved =>
-                  val trace = value.receive[K, V, A](records, resolved)
-                  runner.delivered(records, resolved.groupId) *>
-                    runner.run(KafkaOperation.Receive, KafkaRecordMetadata.consumer(records, resolved.groupId), trace)(
-                      fa
-                    )
-                }
-              case None => measured(KafkaOperation.Receive)(fa)(_.receive(records)(fa))
-            }
-        def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] =
-          if (offsets.isEmpty) fa
-          else
-            run(KafkaOperation.Commit, KafkaRecordMetadata.offsets(offsets, _))((value, resolved) =>
-              value.commitOffsets[A](offsets, resolved)
-            )(fa)(_.commitOffsets(offsets)(fa))
-        private[otel4s] def commit[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-          if (records.isEmpty) fa
-          else
-            run(KafkaOperation.Commit, KafkaRecordMetadata.consumer(records, _))((value, resolved) =>
-              value.commit[K, V, A](records, resolved)
-            )(fa)(_.commit(records)(fa))
-      }
-    }
+    def consumerTelemetry(metadata: ConsumerMetadata.Provider[F]): ConsumerTelemetry[F] =
+      new ConsumerOperationExecutor[F](
+        metadata,
+        tracing.map(_.consumer),
+        observation,
+        operation => metrics.exists(_.observesConsumer(operation))
+      ) with ConsumerTelemetry[F]
 
   }
 }
