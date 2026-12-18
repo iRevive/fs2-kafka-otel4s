@@ -32,15 +32,14 @@ import org.apache.kafka.common.TopicPartition
 private[otel4s] abstract class ConsumerOperationExecutor[F[_]: Temporal](
     metadata: ConsumerMetadata.Provider[F],
     tracing: Option[ConsumerTracing[F]],
-    observation: KafkaObservation[F],
-    observesMetric: KafkaOperation => Boolean
+    observation: KafkaObservation[F]
 ) {
   private val runner = new KafkaOperationRunner[F](observation)
 
   private def run[A](operation: KafkaOperation, dimensions: Option[String] => KafkaOperationMetadata)(
       prepare: (ConsumerTracing[F], ConsumerMetadata) => F[Option[OperationObserver[F, A]]]
   )(fa: F[A]): F[A] =
-    if (tracing.isEmpty && !observesMetric(operation)) fa
+    if (tracing.isEmpty && !observation.durationEnabled(operation)) fa
     else
       metadata.get.flatMap { resolved =>
         val trace = tracing.traverse(value => prepare(value, resolved)).map(_.flatten)
@@ -60,7 +59,7 @@ private[otel4s] abstract class ConsumerOperationExecutor[F[_]: Temporal](
       )(fa)
 
   final def receive[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-    if (records.isEmpty || (tracing.isEmpty && !observesMetric(KafkaOperation.Receive))) fa
+    if (records.isEmpty || (tracing.isEmpty && !observation.deliveryEnabled)) fa
     else
       metadata.get.flatMap { resolved =>
         val trace = tracing.traverse(_.receive[K, V, A](records, resolved)).map(_.flatten)

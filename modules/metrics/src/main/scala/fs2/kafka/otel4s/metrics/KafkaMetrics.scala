@@ -47,8 +47,6 @@ sealed trait KafkaMetrics[F[_]] {
   /** Low-level consumer operations bound to the group that produced the records and offsets. */
   def consumerMetrics(groupId: Option[String]): ConsumerMetrics[F]
 
-  private[otel4s] def observesConsumer(operation: KafkaOperation): Boolean
-
   private[otel4s] def observation: KafkaObservation[F]
 }
 
@@ -182,13 +180,9 @@ object KafkaMetrics {
       )
     }
 
-    def observesConsumer(operation: KafkaOperation): Boolean = operation match {
-      case KafkaOperation.Receive => config.deliveryEnabled
-      case _                      => observation.enabled(operation)
-    }
-
     val observation: KafkaObservation[F] = new KafkaObservation[F] {
-      def enabled(operation: KafkaOperation): Boolean = operation match {
+      def deliveryEnabled: Boolean = config.deliveryEnabled
+      def durationEnabled(operation: KafkaOperation): Boolean = operation match {
         case KafkaOperation.Process => config.processEnabled
         case KafkaOperation.Send    => config.sendEnabled
         case KafkaOperation.Commit  => config.commitEnabled
@@ -199,14 +193,14 @@ object KafkaMetrics {
           metadata: => KafkaOperationMetadata,
           resultMetadata: A => KafkaOperationMetadata
       ): OperationObserver[F, A] =
-        if (!enabled(operation)) KafkaObservation.noop[F].observer[A](operation, metadata, resultMetadata)
+        if (!durationEnabled(operation)) KafkaObservation.noop[F].observer[A](operation, metadata, resultMetadata)
         else
           metrics.observer[A](
             operation,
             completion => dimensionPolicy.project(completion.result.fold(metadata)(resultMetadata))
           )
       def delivered(counts: => Map[KafkaDestination, Long], group: Option[String]): F[Unit] =
-        if (!config.deliveryEnabled) Temporal[F].unit
+        if (!deliveryEnabled) Temporal[F].unit
         else
           counts.toList.traverse_ { case (destination, count) =>
             metrics.delivered(dimensionPolicy.project(KafkaOperationMetadata(Set(destination), group)), count)

@@ -51,13 +51,13 @@ private[otel4s] final class KafkaOperationRunner[F[_]: Temporal](observation: Ka
       fa: F[A]
   ): F[A] =
     trace.flatMap { tracing =>
-      if (tracing.isEmpty && !observation.enabled(operation)) fa
+      if (tracing.isEmpty && !observation.durationEnabled(operation)) fa
       else {
         lazy val metrics = observation.observer[A](operation, metadata, _ => metadata)
         val observer = tracing match {
-          case Some(value) if !observation.enabled(operation) => value
-          case Some(value)                                    => value.followedBy(metrics)
-          case None                                           => metrics
+          case Some(value) if !observation.durationEnabled(operation) => value
+          case Some(value)                                            => value.followedBy(metrics)
+          case None                                                   => metrics
         }
         OperationLifecycle.run(observer)(fa)
       }
@@ -78,7 +78,7 @@ private[otel4s] final class KafkaOperationRunner[F[_]: Temporal](observation: Ka
           Temporal[F].uncancelable { poll =>
             poll(submit(records)).flatTap(_ => observation.submitted(KafkaRecordMetadata.submissions(records)))
           }
-        if (prepared.observer.isEmpty && !observation.enabled(KafkaOperation.Send))
+        if (prepared.observer.isEmpty && !observation.durationEnabled(KafkaOperation.Send))
           prepared.scope(prepared.records.flatMap(submitAndCount).map(await => prepared.scope(await)))
         else {
           lazy val metrics = observation.observer[ProducerResult[K, V]](
@@ -87,7 +87,7 @@ private[otel4s] final class KafkaOperationRunner[F[_]: Temporal](observation: Ka
             result => KafkaRecordMetadata.producerResult(records, result)
           )
           val scoped = prepared.observer.getOrElse(OperationObserver.scopeOnly[F, ProducerResult[K, V]](prepared.scope))
-          val observer = if (observation.enabled(KafkaOperation.Send)) scoped.followedBy(metrics) else scoped
+          val observer = if (observation.durationEnabled(KafkaOperation.Send)) scoped.followedBy(metrics) else scoped
           OperationLifecycle.deferred(observer)(
             prepared.records.flatMap(submitAndCount)
           )

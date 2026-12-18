@@ -218,7 +218,7 @@ object ConsumerSpans {
   private[trace] final class Impl[F[_]: Temporal](
       metadata: ConsumerMetadata.Provider[F],
       tracing: ConsumerTracing[F]
-  ) extends ConsumerOperationExecutor[F](metadata, Some(tracing), KafkaObservation.noop[F], _ => false)
+  ) extends ConsumerOperationExecutor[F](metadata, Some(tracing), KafkaObservation.noop[F])
       with ConsumerSpans[F] {
     override def process[K: KafkaMessageKey, V, A](record: CommittableConsumerRecord[F, K, V])(fa: F[A]): F[A] =
       process(record.record)(fa)

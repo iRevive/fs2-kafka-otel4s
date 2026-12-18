@@ -143,8 +143,7 @@ object KafkaTelemetry {
       ConsumerTelemetry.create(
         metadata,
         tracing.map(_.consumer),
-        observation,
-        operation => metrics.exists(_.observesConsumer(operation))
+        observation
       )
 
   }

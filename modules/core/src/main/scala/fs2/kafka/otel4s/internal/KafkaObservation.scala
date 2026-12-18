@@ -35,7 +35,8 @@ private[otel4s] final case class KafkaOperationMetadata(
 
 /** A signal-neutral bridge used by client instrumentation. Concrete metrics types never enter the tracing module. */
 private[otel4s] trait KafkaObservation[F[_]] {
-  def enabled(operation: KafkaOperation): Boolean
+  def durationEnabled(operation: KafkaOperation): Boolean
+  def deliveryEnabled: Boolean
   def observer[A](
       operation: KafkaOperation,
       metadata: => KafkaOperationMetadata,
@@ -47,7 +48,8 @@ private[otel4s] trait KafkaObservation[F[_]] {
 
 private[otel4s] object KafkaObservation {
   def noop[F[_]: Applicative]: KafkaObservation[F] = new KafkaObservation[F] {
-    def enabled(operation: KafkaOperation): Boolean = false
+    def durationEnabled(operation: KafkaOperation): Boolean = false
+    def deliveryEnabled: Boolean = false
     def observer[A](
         operation: KafkaOperation,
         metadata: => KafkaOperationMetadata,

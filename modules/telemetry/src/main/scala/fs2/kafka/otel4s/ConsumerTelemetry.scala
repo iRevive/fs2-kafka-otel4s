@@ -19,7 +19,7 @@ package fs2.kafka.otel4s
 import cats.effect.Temporal
 import fs2.Chunk
 import fs2.kafka._
-import fs2.kafka.otel4s.internal.{KafkaConsumerOperations, KafkaObservation, KafkaOperation}
+import fs2.kafka.otel4s.internal.{KafkaConsumerOperations, KafkaObservation}
 import fs2.kafka.otel4s.trace.{ConsumerMetadata, KafkaMessageKey}
 import fs2.kafka.otel4s.trace.internal.{ConsumerOperationExecutor, ConsumerTracing}
 import org.apache.kafka.clients.consumer.OffsetAndMetadata
@@ -57,8 +57,7 @@ object ConsumerTelemetry {
   private[otel4s] def create[F[_]: Temporal](
       metadata: ConsumerMetadata.Provider[F],
       tracing: Option[ConsumerTracing[F]],
-      observation: KafkaObservation[F],
-      observesMetric: KafkaOperation => Boolean
+      observation: KafkaObservation[F]
   ): ConsumerTelemetry[F] =
-    new ConsumerOperationExecutor[F](metadata, tracing, observation, observesMetric) with ConsumerTelemetry[F]
+    new ConsumerOperationExecutor[F](metadata, tracing, observation) with ConsumerTelemetry[F]
 }
