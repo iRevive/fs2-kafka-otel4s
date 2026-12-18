@@ -16,6 +16,7 @@
 
 package fs2.kafka.otel4s.trace
 
+import fs2.kafka.otel4s.internal.StubKafkaProducer
 import cats.effect.{Deferred, IO, Ref}
 import cats.effect.Temporal
 import fs2.{Chunk, Pipe, Stream}

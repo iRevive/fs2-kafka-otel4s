@@ -16,10 +16,10 @@
 
 package fs2.kafka.otel4s.metrics
 
+import fs2.kafka.otel4s.internal.StubKafkaProducer
 import cats.effect.{Deferred, IO}
 import fs2.kafka._
 import fs2.kafka.producer.MkProducer
-import fs2.kafka.otel4s.trace.StubKafkaProducer
 import munit.CatsEffectSuite
 import org.apache.kafka.clients.producer.{Callback, MockProducer, ProducerRecord => JavaRecord, RecordMetadata}
 import org.apache.kafka.common.serialization.ByteArraySerializer

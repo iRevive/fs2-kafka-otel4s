@@ -16,6 +16,7 @@
 
 package fs2.kafka.otel4s
 
+import fs2.kafka.otel4s.internal.StubKafkaProducer
 import fs2.kafka.otel4s.internal.TestTemporal
 import cats.effect.{IO, Ref}
 import fs2.kafka._

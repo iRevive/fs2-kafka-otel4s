@@ -16,10 +16,11 @@
 
 package fs2.kafka.otel4s.metrics
 
+import fs2.kafka.otel4s.internal.StubKafkaProducer
 import fs2.kafka.otel4s.internal.TestTemporal
 import cats.effect.{IO, Ref}
 import fs2.kafka._
-import fs2.kafka.otel4s.trace.{StubKafkaConsumer, StubKafkaProducer, TracedKafkaProducer}
+import fs2.kafka.otel4s.trace.{StubKafkaConsumer, TracedKafkaProducer}
 import munit.CatsEffectSuite
 import org.typelevel.otel4s.{Attribute, Attributes}
 import org.typelevel.otel4s.metrics.MeterProvider

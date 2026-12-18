@@ -16,6 +16,7 @@
 
 package fs2.kafka.otel4s
 
+import fs2.kafka.otel4s.internal.StubKafkaProducer
 import cats.effect.{IO, Ref}
 import cats.syntax.all._
 import fs2.{Chunk, Stream}

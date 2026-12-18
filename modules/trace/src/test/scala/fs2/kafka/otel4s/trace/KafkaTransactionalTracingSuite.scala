@@ -16,6 +16,7 @@
 
 package fs2.kafka.otel4s.trace
 
+import fs2.kafka.otel4s.internal.StubKafkaProducer
 import scala.concurrent.duration._
 
 import cats.effect.{Deferred, IO, Ref}
