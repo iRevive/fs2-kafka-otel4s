@@ -228,14 +228,13 @@ Run both stages with `.flatten`:
 producer.produce(records).flatten
 ```
 
-Running only the outer effect leaves the send span open. Create spans end after submission,
-before Kafka acknowledgment.
+Running only the outer effect leaves the send span open. Create spans end before submission.
+The send span duration includes any delay before acknowledgment is evaluated.
 
 Repeated or concurrent evaluation of the same acknowledgment runs the underlying effect each time.
-The first completion finalizes the send span. Each evaluation keeps its own result, error, or cancellation.
-Concurrent successful evaluations may add broker-result attributes before the span ends, including while
-another evaluation is finalizing a failure or cancellation. A failed or canceled span can therefore carry
-broker-result metadata. Acknowledgment results are not cached, and no background work is started.
+The first terminal outcome adds broker-result attributes on success and finalizes the send span.
+Each evaluation keeps its own result, error, or cancellation. Later evaluations cannot alter the span.
+Acknowledgment results are not cached, and no background work is started.
 
 With the default send-span finalization strategy:
 

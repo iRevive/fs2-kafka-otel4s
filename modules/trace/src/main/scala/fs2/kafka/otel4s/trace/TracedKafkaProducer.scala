@@ -16,16 +16,16 @@
 
 package fs2.kafka.otel4s.trace
 
+import fs2.kafka.otel4s.trace.internal.KafkaTracing
+
 import cats.{Applicative, Parallel}
-import cats.effect.{Concurrent, Resource}
+import cats.effect.{Resource, Temporal}
 import cats.effect.kernel.instances.spawn
 import cats.syntax.all._
 import fs2.Chunk
 import fs2.kafka._
 import org.apache.kafka.clients.consumer.{ConsumerGroupMetadata, OffsetAndMetadata}
 import org.apache.kafka.common.{Metric, MetricName, PartitionInfo, TopicPartition}
-import org.typelevel.otel4s.context.ContextManager
-import org.typelevel.otel4s.trace._
 
 /** A tracing handle bound to a specific [[fs2.kafka.KafkaProducer]].
   *
@@ -145,15 +145,15 @@ object TracedKafkaProducer {
   ): TracedKafkaProducer[F, K, V] =
     new Noop[F, K, V](underlying)
 
-  final private[otel4s] class Impl[F[_]: Concurrent: Tracer: ContextManager, K: KafkaMessageKey, V](
+  final private[otel4s] class Impl[F[_]: Temporal, K: KafkaMessageKey, V](
       underlying: KafkaProducer.WithSettings[F, K, V],
-      config: KafkaTracer.Config,
+      tracing: KafkaTracing[F],
   ) extends TracedKafkaProducer[F, K, V] {
 
     private implicit val parallel: Parallel[F] = spawn.parallelForGenSpawn[F, Throwable]
 
     override val spans: ProducerSpans.Impl[F] =
-      ProducerSpans[F](ProducerMetadata.Provider.fromProducer(underlying), config)
+      ProducerSpans[F](tracing.producer(ProducerMetadata.Provider.fromProducer(underlying)))
 
     override def injectHeaders(record: ProducerRecord[K, V]): F[ProducerRecord[K, V]] =
       spans.injectHeaders(record)
@@ -244,7 +244,7 @@ object TracedKafkaProducer {
       import KafkaMessageKey.Noop._
       new Impl[F, K2, V2](
         underlying.withSerializers(keySerializer, valueSerializer),
-        config
+        tracing
       )
     }
 
@@ -254,7 +254,7 @@ object TracedKafkaProducer {
     ): TracedKafkaProducer[F, K2, V2] =
       new Impl[F, K2, V2](
         underlying.withSerializers(keySerializer, valueSerializer),
-        config
+        tracing
       )
 
   }

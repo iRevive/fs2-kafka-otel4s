@@ -16,7 +16,7 @@
 
 package fs2.kafka.otel4s.trace
 
-import cats.effect.Concurrent
+import cats.effect.{Concurrent, Temporal}
 import cats.syntax.functor._
 import fs2.{Chunk, Stream}
 import fs2.kafka.KafkaProducer
@@ -62,7 +62,7 @@ trait KafkaConsumerStreamTracingSyntax {
         config: KafkaTracer.Config
     )(implicit
         ev: KafkaMessageKey[K],
-        F: Concurrent[F],
+        F: Temporal[F],
         TP: TracerProvider[F],
         CM: ContextManager[F]
     ): Stream[F, TracedKafkaConsumer[F, K, V]] =
@@ -240,7 +240,7 @@ trait KafkaProducerStreamTracingSyntax {
         config: KafkaTracer.Config
     )(implicit
         ev: KafkaMessageKey[K],
-        F: Concurrent[F],
+        F: Temporal[F],
         TP: TracerProvider[F],
         CM: ContextManager[F]
     ): Stream[F, TracedKafkaProducer[F, K, V]] =
@@ -285,7 +285,7 @@ trait KafkaProducerTracingSyntax {
         config: KafkaTracer.Config
     )(implicit
         ev: KafkaMessageKey[K],
-        F: Concurrent[F],
+        F: Temporal[F],
         TP: TracerProvider[F],
         CM: ContextManager[F]
     ): F[TracedKafkaProducer[F, K, V]] =
