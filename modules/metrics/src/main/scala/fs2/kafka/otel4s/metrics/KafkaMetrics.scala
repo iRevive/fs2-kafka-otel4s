@@ -22,7 +22,7 @@ import fs2.Chunk
 import fs2.kafka._
 import fs2.kafka.otel4s.InstrumentedKafkaConsumer
 import fs2.kafka.otel4s.internal._
-import fs2.kafka.otel4s.metrics.internal.{MessagingMetrics, MetricDimensions}
+import fs2.kafka.otel4s.metrics.internal.{MessagingMetrics, MetricDimensionPolicy}
 import org.apache.kafka.common.TopicPartition
 import org.apache.kafka.clients.consumer.OffsetAndMetadata
 import org.typelevel.otel4s.metrics.MeterProvider
@@ -136,6 +136,8 @@ object KafkaMetrics {
       metrics: MessagingMetrics[F],
       config: Config
   ) extends KafkaMetrics[F] {
+    private val dimensionPolicy = new MetricDimensionPolicy(config)
+
     def producer[K, V](raw: KafkaProducer.WithSettings[F, K, V]): KafkaProducer.WithSettings[F, K, V] =
       new KafkaProducerDelegate[F, K, V](raw) with KafkaProducerBinding {
         private val client =
@@ -171,29 +173,6 @@ object KafkaMetrics {
       )
     }
 
-    private def dimensions(metadata: KafkaOperationMetadata): MetricDimensions = {
-      val topics = metadata.destinations.map(_.topic)
-      val projected = topics.toList.map(config.destination)
-      val destination =
-        if (topics.size == 1) projected.head
-        else
-          projected.headOption.flatten.collect {
-            case template: Destination.Template if projected.forall(_.contains(template)) => template
-          }
-      val partitions = metadata.destinations.flatMap(_.partition)
-      MetricDimensions(
-        destination = destination.collect { case Destination.Name(value) => value },
-        destinationTemplate = destination.collect { case Destination.Template(value) => value },
-        partition = Option.when(
-          config.partitionIdsEnabled && topics.size == 1 && partitions.size == 1 &&
-            metadata.destinations.forall(_.partition.nonEmpty)
-        )(partitions.head),
-        consumerGroup = metadata.group,
-        serverAddress = config.serverAddress,
-        serverPort = config.serverPort
-      )
-    }
-
     def observesConsumer(operation: KafkaOperation): Boolean = operation match {
       case KafkaOperation.Receive => config.deliveryEnabled
       case _                      => observation.enabled(operation)
@@ -215,19 +194,19 @@ object KafkaMetrics {
         else
           metrics.observer[A](
             operation,
-            completion => dimensions(completion.result.fold(metadata)(resultMetadata))
+            completion => dimensionPolicy.project(completion.result.fold(metadata)(resultMetadata))
           )
       def delivered(counts: => Map[KafkaDestination, Long], group: Option[String]): F[Unit] =
         if (!config.deliveryEnabled) Temporal[F].unit
         else
           counts.toList.traverse_ { case (destination, count) =>
-            metrics.delivered(dimensions(KafkaOperationMetadata(Set(destination), group)), count)
+            metrics.delivered(dimensionPolicy.project(KafkaOperationMetadata(Set(destination), group)), count)
           }
       def submitted(counts: => Map[KafkaDestination, Long]): F[Unit] =
         if (!config.attemptsEnabled) Temporal[F].unit
         else
           counts.toList.traverse_ { case (destination, count) =>
-            metrics.submitted(dimensions(KafkaOperationMetadata(Set(destination))), count)
+            metrics.submitted(dimensionPolicy.project(KafkaOperationMetadata(Set(destination))), count)
           }
     }
 
@@ -237,6 +216,9 @@ object KafkaMetrics {
     private def recordSendAttempt(topic: String, partition: Option[Int], error: Option[Throwable]): F[Unit] =
       if (!config.attemptsEnabled) Temporal[F].unit
       else
-        metrics.sent(dimensions(KafkaOperationMetadata(Set(KafkaDestination(topic, partition.map(_.toString))))), error)
+        metrics.sent(
+          dimensionPolicy.project(KafkaOperationMetadata(Set(KafkaDestination(topic, partition.map(_.toString))))),
+          error
+        )
   }
 }

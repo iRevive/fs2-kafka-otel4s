@@ -31,19 +31,6 @@ import fs2.kafka.otel4s.internal.{
 import org.typelevel.otel4s.{Attribute, Attributes}
 import org.typelevel.otel4s.metrics.{BucketBoundaries, Counter, Histogram, Meter}
 
-/** Only approved, bounded dimensions enter metrics. Callers must establish low cardinality for concrete destinations.
-  * Templates take precedence over concrete names. Partition IDs are meaningful only with a concrete destination. No
-  * message keys, offsets, client IDs, batch sizes or arbitrary trace attributes are copied into metric labels.
-  */
-private[otel4s] final case class MetricDimensions(
-    destination: Option[String] = None,
-    destinationTemplate: Option[String] = None,
-    partition: Option[String] = None,
-    consumerGroup: Option[String] = None,
-    serverAddress: Option[String] = None,
-    serverPort: Option[Int] = None
-)
-
 /** Semconv v1.45.0 instruments. These internal observers are independent of tracing and Kafka client wrappers. Logical
   * send observations produce a batch duration only. Per-record attempted sends and delivery counts are separate
   * explicit events: neither processing nor committing invents a delivery or send count.
