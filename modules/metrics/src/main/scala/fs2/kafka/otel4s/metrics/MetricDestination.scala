@@ -17,4 +17,14 @@
 package fs2.kafka.otel4s.metrics
 
 /** A topic and its associated partition, when known. Unknown partitions are represented by `None`. */
-final case class MetricDestination(topic: String, partition: Option[Int])
+sealed trait MetricDestination {
+  def topic: String
+  def partition: Option[Int]
+}
+
+object MetricDestination {
+  def apply(topic: String, partition: Option[Int]): MetricDestination =
+    Impl(topic, partition)
+
+  private final case class Impl(topic: String, partition: Option[Int]) extends MetricDestination
+}
