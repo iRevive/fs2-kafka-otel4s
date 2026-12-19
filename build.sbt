@@ -97,10 +97,14 @@ lazy val trace = project
   .dependsOn(core % "compile->compile;test->test")
 
 lazy val metrics = project
+  .enablePlugins(BuildInfoPlugin)
   .in(file("modules/metrics"))
   .settings(munitDependencies)
   .settings(
     name := "fs2-kafka-otel4s-metrics",
+    buildInfoPackage := "fs2.kafka.otel4s.metrics",
+    buildInfoOptions += sbtbuildinfo.BuildInfoOption.PackagePrivate,
+    buildInfoKeys := Seq[BuildInfoKey]("version" -> version.value),
     libraryDependencies ++= Seq(
       "org.typelevel" %% "otel4s-core-metrics" % Versions.otel4s,
       "org.typelevel" %% "otel4s-oteljava-testkit" % Versions.otel4s % Test,
@@ -133,4 +137,4 @@ lazy val site = project
       .site
       .internalJS(laika.ast.Path.Root / "assets" / "producer-spans.js"),
   )
-  .dependsOn(trace)
+  .dependsOn(trace, metrics)

@@ -58,5 +58,7 @@ private[otel4s] final class ConsumerOperationExecutor[F[_]: Temporal](
         self.processBatch(records)(fa)
       def receive[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = self.receive(records)(fa)
       def commit[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = self.commit(records)(fa)
+      def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] =
+        self.commitOffsets(offsets)(fa)
     }
 }

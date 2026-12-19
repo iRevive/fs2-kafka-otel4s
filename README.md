@@ -2,7 +2,9 @@
 
 [![fs2-kafka-otel4s-trace Scala version support](https://index.scala-lang.org/irevive/fs2-kafka-otel4s/fs2-kafka-otel4s-trace/latest.svg)](https://index.scala-lang.org/irevive/fs2-kafka-otel4s/fs2-kafka-otel4s-trace)
 
-OpenTelemetry tracing for [fs2-kafka](https://github.com/typelevel/fs2-kafka), using [otel4s](https://github.com/typelevel/otel4s).
+OpenTelemetry tracing and metrics for [fs2-kafka](https://github.com/typelevel/fs2-kafka), using [otel4s](https://github.com/typelevel/otel4s).
+
+Use `fs2-kafka-otel4s-metrics` for metrics instrumentation. See the [metrics guide](docs/getting-started/metrics.md).
 
 ## Quick start
 

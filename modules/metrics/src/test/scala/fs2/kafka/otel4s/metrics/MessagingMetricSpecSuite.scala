@@ -104,16 +104,16 @@ final class MessagingMetricSpecSuite extends KafkaTelemetryTestSupport {
         consumerDimensions = commonDimensions.copy(consumerGroup = Some("workers"))
         _ <- metrics.delivered(consumerDimensions, 1)
         process <- OperationLifecycle
-          .run(metrics.observer[Unit](KafkaOperation.Process, _ => consumerDimensions))(work)
+          .run(metrics.observer[Unit](KafkaOperation.Process, _ => Some(consumerDimensions)))(work)
           .attempt
           .start
         _ <- process.join
         commit <- OperationLifecycle
-          .run(metrics.observer[Unit](KafkaOperation.Commit, _ => consumerDimensions))(work)
+          .run(metrics.observer[Unit](KafkaOperation.Commit, _ => Some(consumerDimensions)))(work)
           .attempt
           .start
         _ <- commit.join
-        await <- OperationLifecycle.deferred(metrics.observer[Unit](KafkaOperation.Send, _ => commonDimensions))(
+        await <- OperationLifecycle.deferred(metrics.observer[Unit](KafkaOperation.Send, _ => Some(commonDimensions)))(
           metrics.submitted(commonDimensions, 1).as(work)
         )
         send <- await.attempt.start

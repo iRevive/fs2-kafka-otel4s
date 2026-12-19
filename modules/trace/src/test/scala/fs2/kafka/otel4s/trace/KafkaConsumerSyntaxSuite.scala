@@ -16,6 +16,8 @@
 
 package fs2.kafka.otel4s.trace
 
+import fs2.kafka.otel4s.internal.StubKafkaConsumer
+
 import org.typelevel.otel4s.context.ContextManager
 import cats.effect.{IO, Ref}
 import fs2.{Chunk, Stream}

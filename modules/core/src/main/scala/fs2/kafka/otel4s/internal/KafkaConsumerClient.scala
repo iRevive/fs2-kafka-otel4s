@@ -23,6 +23,8 @@ import cats.syntax.all._
 import fs2.{Chunk, Stream}
 import fs2.kafka._
 import fs2.kafka.consumer.KafkaConsumeChunk.CommitNow
+import org.apache.kafka.common.TopicPartition
+import org.apache.kafka.clients.consumer.OffsetAndMetadata
 
 /** Bound primitives supplied by signal adapters. These methods do not own stream delivery or commits. */
 private[otel4s] trait KafkaConsumerOperations[F[_], K, V] {
@@ -30,6 +32,7 @@ private[otel4s] trait KafkaConsumerOperations[F[_], K, V] {
   def processBatch[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A]
   def receive[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A]
   def commit[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A]
+  def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A]
 
 }
 
@@ -39,6 +42,7 @@ private[otel4s] final class KafkaConsumerClient[F[_]: Concurrent, K, V](
     operations: KafkaConsumerOperations[F, K, V]
 ) {
   private implicit val parallel: Parallel[F] = spawn.parallelForGenSpawn[F, Throwable]
+
   def consumeChunk(
       chunkProcessor: Chunk[ConsumerRecord[K, V]] => F[CommitNow]
   ): F[Nothing] =
