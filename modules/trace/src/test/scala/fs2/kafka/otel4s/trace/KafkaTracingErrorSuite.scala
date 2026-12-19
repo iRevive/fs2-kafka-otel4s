@@ -16,6 +16,8 @@
 
 package fs2.kafka.otel4s.trace
 
+import fs2.kafka.otel4s.internal.StubKafkaProducer
+
 import cats.effect.{IO, Outcome}
 import cats.mtl.LiftKind
 import cats.{Applicative, ~>}

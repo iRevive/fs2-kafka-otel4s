@@ -14,14 +14,13 @@
  * limitations under the License.
  */
 
-package fs2.kafka.otel4s.trace.internal
+package fs2.kafka.otel4s.internal
 
 import cats.~>
-import fs2.kafka.otel4s.internal.OperationObserver
 import fs2.kafka.{ProducerRecords, ProducerResult}
 
-/** Prepared signal state, never an executed business effect. The producer span facade owns submission and awaiting.
-  * Records are transformed inside either a captured scope or the scope acquired by an observer, never both.
+/** Prepared signal state, never an executed business effect. The operation runner owns submission and awaiting. Records
+  * are transformed inside either a captured scope or the scope acquired by an observer, never both.
   */
 private[otel4s] sealed trait KafkaPreparedSend[F[_], K, V] {
   def records: F[ProducerRecords[K, V]]

@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package fs2.kafka.otel4s.trace
+package fs2.kafka.otel4s.internal
 
 import cats.effect.{Deferred, IO, Ref, Resource}
 import fs2.Chunk

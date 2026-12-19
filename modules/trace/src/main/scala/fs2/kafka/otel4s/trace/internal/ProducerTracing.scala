@@ -19,6 +19,7 @@ package fs2.kafka.otel4s.trace.internal
 import cats.effect.Temporal
 import cats.syntax.all._
 import fs2.kafka._
+import fs2.kafka.otel4s.internal.KafkaPreparedSend
 import fs2.kafka.otel4s.trace.instances._
 import fs2.kafka.otel4s.trace._
 import org.typelevel.otel4s.context.ContextManager

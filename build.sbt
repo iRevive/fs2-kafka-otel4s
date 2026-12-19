@@ -67,7 +67,10 @@ lazy val core = project
   .settings(munitDependencies)
   .settings(
     name := "fs2-kafka-otel4s-core",
-    libraryDependencies += "org.typelevel" %% "cats-effect-kernel" % Versions.catsEffect,
+    libraryDependencies ++= Seq(
+      "org.typelevel" %% "cats-effect-kernel" % Versions.catsEffect,
+      "org.typelevel" %% "fs2-kafka" % Versions.fs2kafka,
+    ),
   )
 
 lazy val trace = project
