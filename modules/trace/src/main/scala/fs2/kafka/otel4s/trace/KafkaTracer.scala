@@ -24,7 +24,7 @@ import org.typelevel.otel4s.semconv.attributes.{ErrorAttributes, ServerAttribute
 import org.typelevel.otel4s.context.ContextManager
 import org.typelevel.otel4s.trace.{SpanFinalizer, StatusCode, TracerProvider}
 import fs2.kafka.otel4s.trace.internal.KafkaTracing
-import fs2.kafka.otel4s.internal.OperationOutcome
+import fs2.kafka.otel4s.internal.{KafkaBootstrapServers, OperationOutcome}
 import org.typelevel.otel4s.{Attribute, Attributes}
 
 /** A [[KafkaTracer]] is created from an otel4s [[org.typelevel.otel4s.trace.TracerProvider]] using an instrumentation
@@ -201,7 +201,7 @@ object KafkaTracer {
       *   }}}
       */
     def withBootstrapServers(bootstrapServers: String): Config =
-      Config.parseBootstrapServers(bootstrapServers) match {
+      KafkaBootstrapServers.parse(bootstrapServers) match {
         case Some((serverAddress, serverPort)) => withServerAddress(serverAddress, serverPort)
         case None                              => this
       }
@@ -422,19 +422,6 @@ object KafkaTracer {
 
     }
 
-    private[trace] def parseBootstrapServers(bootstrapServers: String): Option[(String, Option[Int])] = {
-      bootstrapServers.split(",").headOption.map(_.trim).filter(_.nonEmpty).map { firstServer =>
-        firstServer.split(":") match {
-          case Array(host, portStr) =>
-            portStr.toIntOption match {
-              case Some(port) => (host, Some(port))
-              case None       => (firstServer, None)
-            }
-          case Array(host) => (host, None)
-          case _           => (firstServer, None)
-        }
-      }
-    }
   }
 
   def apply[F[_]](implicit ev: KafkaTracer[F]): KafkaTracer[F] = ev

@@ -104,7 +104,7 @@ final class MessagingMetricsSuite extends KafkaTelemetryTestSupport {
           case _              => IO.pure(42)
         })
         fiber <- OperationLifecycle
-          .run(metrics.observer[Int](operation, _ => dimensions))(
+          .run(metrics.observer[Int](operation, _ => Some(dimensions)))(
             work
           )(temporal(state))
           .attempt
@@ -231,7 +231,7 @@ final class MessagingMetricsSuite extends KafkaTelemetryTestSupport {
         meter <- testkit.meterProvider.get("fs2.kafka")
         metrics <- MessagingMetrics.create(meter)
         calls <- Ref.of[IO, Int](0)
-        await <- OperationLifecycle.deferred(metrics.observer[Int](KafkaOperation.Send, _ => dimensions))(
+        await <- OperationLifecycle.deferred(metrics.observer[Int](KafkaOperation.Send, _ => Some(dimensions)))(
           IO.pure(calls.updateAndGet(_ + 1))
         )(temporal(state))
         before <- testkit.collectMetrics
@@ -275,7 +275,7 @@ final class MessagingMetricsSuite extends KafkaTelemetryTestSupport {
           case 0 => started.complete(()) *> gate.get.as(42)
           case _ => state.set((1.second, 12.seconds)) *> IO.raiseError[Int](failure)
         }
-        await <- OperationLifecycle.deferred(metrics.observer[Int](KafkaOperation.Send, _ => dimensions))(
+        await <- OperationLifecycle.deferred(metrics.observer[Int](KafkaOperation.Send, _ => Some(dimensions)))(
           IO.pure(work)
         )(temporal(state))
         slow <- await.start
@@ -340,7 +340,7 @@ final class MessagingMetricsSuite extends KafkaTelemetryTestSupport {
           tracer <- testkit.tracerProvider.get("fs2.kafka")
           metrics <- MessagingMetrics.create(meter)
           observer = traceObserver(testkit, tracer).followedBy(
-            metrics.observer[Int](KafkaOperation.Process, _ => dimensions)
+            metrics.observer[Int](KafkaOperation.Process, _ => Some(dimensions))
           )
           started <- Deferred[IO, Unit]
           work = state.set((1.second, 12.seconds)) *> started.complete(()) *> (outcome match {
@@ -406,7 +406,7 @@ final class MessagingMetricsSuite extends KafkaTelemetryTestSupport {
             KafkaTracer.Config.Defaults.spanFinalizationStrategy,
             _ => throw failure
           )
-          .followedBy(metrics.observer[Int](KafkaOperation.Send, _ => dimensions))
+          .followedBy(metrics.observer[Int](KafkaOperation.Send, _ => Some(dimensions)))
         await <- OperationLifecycle.deferred(observer)(IO.pure(IO.pure(42)))(temporal(state))
         _ <- state.set((102.seconds, 12.seconds))
         first <- await.attempt
@@ -479,7 +479,7 @@ final class MessagingMetricsSuite extends KafkaTelemetryTestSupport {
             IO.pure(ObservedOperation(FunctionK.id[IO], _ => observe("observer")))
         }
         observers = traceObserver(testkit, tracer)
-          .followedBy(metrics.observer[Int](KafkaOperation.Process, _ => dimensions))
+          .followedBy(metrics.observer[Int](KafkaOperation.Process, _ => Some(dimensions)))
           .followedBy(contextObserver)
         await <- testkit.contextManager.scope(submission)(
           OperationLifecycle
