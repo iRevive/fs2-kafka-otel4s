@@ -21,7 +21,7 @@ import cats.syntax.all._
 import fs2.kafka._
 import fs2.kafka.otel4s.InstrumentedKafkaConsumer
 import fs2.kafka.otel4s.internal._
-import fs2.kafka.otel4s.metrics.internal.{ConsumerMetricExecutor, KafkaMetricObservation, MessagingMetrics}
+import fs2.kafka.otel4s.metrics.internal.{ConsumerMetricExecutor, KafkaMetricObservation}
 import org.typelevel.otel4s.metrics.MeterProvider
 
 /** Metrics-only operation instrumentation. It requires no tracer, context manager, or KafkaMessageKey instance.
@@ -201,12 +201,14 @@ object KafkaMetrics {
   def create[F[_]: Temporal: MeterProvider](
       config: Config
   ): F[KafkaMetrics[F]] =
-    MeterProvider[F]
-      .meter("fs2.kafka")
-      .withVersion(BuildInfo.version)
-      .get
-      .flatMap(meter => MessagingMetrics.create(meter))
-      .map(metrics => new Impl[F](new KafkaMetricObservation[F](metrics, config)))
+    KafkaMetricObservation.create[F](config).map { observation =>
+      fromObservation(observation, observation.recordSendAttempt)
+    }
+
+  private[otel4s] def fromObservation[F[_]: Temporal](
+      observation: KafkaObservation[F],
+      attempted: (String, Option[Int], Option[Throwable]) => F[Unit]
+  ): KafkaMetrics[F] = new Impl(observation, attempted)
 
   def resource[F[_]: Temporal: MeterProvider](
       config: Config
@@ -214,7 +216,8 @@ object KafkaMetrics {
     Resource.eval(create(config))
 
   private final class Impl[F[_]: Temporal](
-      val observation: KafkaMetricObservation[F]
+      observation: KafkaObservation[F],
+      attempted: (String, Option[Int], Option[Throwable]) => F[Unit]
   ) extends KafkaMetrics[F] { self =>
     def producer[K, V](raw: KafkaProducer.WithSettings[F, K, V]): KafkaProducer.WithSettings[F, K, V] =
       new KafkaProducerDelegate[F, K, V](raw) {
@@ -241,7 +244,7 @@ object KafkaMetrics {
       )
 
     lazy val producerMetrics: ProducerMetrics[F] =
-      ProducerMetrics.create(observation, observation.recordSendAttempt)
+      ProducerMetrics.create(observation, attempted)
 
     def consumerMetrics(groupId: Option[String]): ConsumerMetrics[F] =
       ConsumerMetrics.fromExecutor(new ConsumerMetricExecutor[F](observation, groupId))

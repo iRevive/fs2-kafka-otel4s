@@ -4,6 +4,7 @@
 
 OpenTelemetry tracing and metrics for [fs2-kafka](https://github.com/typelevel/fs2-kafka), using [otel4s](https://github.com/typelevel/otel4s).
 
+Use `fs2-kafka-otel4s` for [tracing and metrics together](docs/getting-started/telemetry.md).
 Use `fs2-kafka-otel4s-metrics` for metrics instrumentation. See the [metrics guide](docs/getting-started/metrics.md).
 
 ## Quick start

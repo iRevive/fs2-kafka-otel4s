@@ -16,6 +16,7 @@
 
 package fs2.kafka.otel4s.trace
 
+import fs2.kafka.otel4s.internal.KafkaObservation
 import cats.effect.{Concurrent, Temporal}
 import fs2.kafka.otel4s.internal.KafkaConsumerClient
 import cats.syntax.all._
@@ -223,7 +224,8 @@ object TracedKafkaConsumer {
 
     private val executor = new ConsumerOperationExecutor[F](
       ConsumerMetadata.Provider.fromConsumer(underlying),
-      tracing.consumer
+      Some(tracing.consumer),
+      KafkaObservation.noop[F]
     )
 
     override val spans: ConsumerSpans[F] = ConsumerSpans.fromExecutor(executor)

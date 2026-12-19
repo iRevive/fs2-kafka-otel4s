@@ -20,36 +20,66 @@ import cats.effect.Temporal
 import cats.syntax.all._
 import fs2.Chunk
 import fs2.kafka.ConsumerRecord
-import fs2.kafka.otel4s.internal.{KafkaConsumerOperations, OperationLifecycle, OperationObserver}
+import fs2.kafka.otel4s.internal._
 import fs2.kafka.otel4s.trace.{ConsumerMetadata, KafkaMessageKey}
 import org.apache.kafka.clients.consumer.OffsetAndMetadata
 import org.apache.kafka.common.TopicPartition
 
-/** Resolves metadata and executes tracing operations for both the public span facade and managed consumer clients. */
+/** Shared consumer execution for tracing and combined telemetry facades. Empty inputs bypass metadata resolution;
+  * without tracing, metadata is resolved only when the operation has an enabled metric. Delivery counting precedes
+  * receive execution and remains independent of span creation.
+  */
 private[otel4s] final class ConsumerOperationExecutor[F[_]: Temporal](
     metadata: ConsumerMetadata.Provider[F],
-    tracing: ConsumerTracing[F]
+    tracing: Option[ConsumerTracing[F]],
+    observation: KafkaObservation[F]
 ) { self =>
-  private def run[A](prepare: ConsumerMetadata => F[Option[OperationObserver[F, A]]])(fa: F[A]): F[A] =
-    metadata.get.flatMap(prepare).flatMap {
-      case Some(observer) => OperationLifecycle.run(observer)(fa)
-      case None           => fa
-    }
+  private val runner = new KafkaOperationRunner[F](observation)
 
-  def receive[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-    if (records.isEmpty) fa else run[A](tracing.receive[K, V, A](records, _))(fa)
+  private def run[A](operation: KafkaOperation, dimensions: Option[String] => KafkaOperationMetadata)(
+      prepare: (ConsumerTracing[F], ConsumerMetadata) => F[Option[OperationObserver[F, A]]]
+  )(fa: F[A]): F[A] =
+    if (tracing.isEmpty && !observation.durationEnabled(operation)) fa
+    else
+      metadata.get.flatMap { resolved =>
+        val trace = tracing.traverse(value => prepare(value, resolved)).map(_.flatten)
+        runner.run(operation, dimensions(resolved.groupId), trace)(fa)
+      }
 
-  def process[K: KafkaMessageKey, V, A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] =
-    run[A](tracing.process[K, V, A](record, _))(fa)
+  final def process[K: KafkaMessageKey, V, A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] =
+    run(KafkaOperation.Process, KafkaRecordMetadata.consumer(Chunk.singleton(record), _))((value, resolved) =>
+      value.process[K, V, A](record, resolved)
+    )(fa)
 
-  def processBatch[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-    if (records.isEmpty) fa else run[A](tracing.processBatch[K, V, A](records, _))(fa)
+  final def processBatch[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
+    if (records.isEmpty) fa
+    else
+      run(KafkaOperation.Process, KafkaRecordMetadata.consumer(records, _))((value, resolved) =>
+        value.processBatch[K, V, A](records, resolved)
+      )(fa)
 
-  def commit[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-    if (records.isEmpty) fa else run[A](tracing.commit[K, V, A](records, _))(fa)
+  final def receive[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
+    if (records.isEmpty || (tracing.isEmpty && !observation.deliveryEnabled)) fa
+    else
+      metadata.get.flatMap { resolved =>
+        val trace = tracing.traverse(_.receive[K, V, A](records, resolved)).map(_.flatten)
+        runner.delivered(records, resolved.groupId) *>
+          runner.run(KafkaOperation.Receive, KafkaRecordMetadata.consumer(records, resolved.groupId), trace)(fa)
+      }
 
-  def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] =
-    if (offsets.isEmpty) fa else run[A](tracing.commitOffsets[A](offsets, _))(fa)
+  final def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] =
+    if (offsets.isEmpty) fa
+    else
+      run(KafkaOperation.Commit, KafkaRecordMetadata.offsets(offsets, _))((value, resolved) =>
+        value.commitOffsets[A](offsets, resolved)
+      )(fa)
+
+  final def commit[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
+    if (records.isEmpty) fa
+    else
+      run(KafkaOperation.Commit, KafkaRecordMetadata.consumer(records, _))((value, resolved) =>
+        value.commit[K, V, A](records, resolved)
+      )(fa)
 
   def bind[K: KafkaMessageKey, V]: KafkaConsumerOperations[F, K, V] =
     new KafkaConsumerOperations[F, K, V] {

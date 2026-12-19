@@ -16,6 +16,7 @@
 
 package fs2.kafka.otel4s.trace
 
+import fs2.kafka.otel4s.internal.KafkaObservation
 import cats.effect.Temporal
 import fs2.{Chunk, Pipe}
 import fs2.kafka.{CommittableConsumerRecord, CommittableOffset, ConsumerRecord}
@@ -216,7 +217,7 @@ object ConsumerSpans {
       metadata: ConsumerMetadata.Provider[F],
       tracing: ConsumerTracing[F]
   ): ConsumerSpans[F] =
-    fromExecutor(new ConsumerOperationExecutor(metadata, tracing))
+    fromExecutor(new ConsumerOperationExecutor(metadata, Some(tracing), KafkaObservation.noop[F]))
 
   private[trace] def fromExecutor[F[_]](executor: ConsumerOperationExecutor[F]): ConsumerSpans[F] =
     new Impl(executor)

@@ -17,6 +17,9 @@
 package fs2.kafka.otel4s.metrics.internal
 
 import cats.Applicative
+import cats.effect.Temporal
+import org.typelevel.otel4s.metrics.MeterProvider
+import fs2.kafka.otel4s.metrics.BuildInfo
 import cats.syntax.all._
 import fs2.kafka.otel4s.internal._
 import fs2.kafka.otel4s.metrics.{KafkaMetrics, Measurement, MetricContext, MetricDestination}
@@ -86,4 +89,14 @@ private[otel4s] final class KafkaMetricObservation[F[_]: Applicative](
       Measurement.SendAttempt,
       KafkaOperationMetadata(Set(KafkaDestination(topic, partition.filter(_ >= 0).map(_.toString))))
     ).traverse_(metrics.sent(_, error))
+}
+
+private[otel4s] object KafkaMetricObservation {
+  def create[F[_]: Temporal: MeterProvider](config: KafkaMetrics.Config): F[KafkaMetricObservation[F]] =
+    MeterProvider[F]
+      .meter("fs2.kafka")
+      .withVersion(BuildInfo.version)
+      .get
+      .flatMap(MessagingMetrics.create[F])
+      .map(new KafkaMetricObservation[F](_, config))
 }
