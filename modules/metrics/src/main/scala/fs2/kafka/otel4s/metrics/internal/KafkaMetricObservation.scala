@@ -19,10 +19,10 @@ package fs2.kafka.otel4s.metrics.internal
 import cats.Applicative
 import cats.syntax.all._
 import fs2.kafka.otel4s.internal._
-import fs2.kafka.otel4s.metrics.KafkaMetrics
+import fs2.kafka.otel4s.metrics.{KafkaMetrics, Measurement, MetricContext, MetricDestination}
 
-/** Applies metric enablement and dimension policy to operation durations, delivery counts, and send counts. Dimension
-  * projection runs only for enabled measurements.
+/** Applies measurement selection and dimension policy to operation durations, delivery counts, and send counts.
+  * Dimension projection runs only for retained measurements.
   */
 private[otel4s] final class KafkaMetricObservation[F[_]: Applicative](
     metrics: MessagingMetrics[F],
@@ -31,12 +31,29 @@ private[otel4s] final class KafkaMetricObservation[F[_]: Applicative](
   private val noop = KafkaObservation.noop[F]
   private val dimensionPolicy = new MetricDimensionPolicy(config)
 
-  def deliveryEnabled: Boolean = config.deliveryEnabled
+  private def dimensions(measurement: Measurement, metadata: KafkaOperationMetadata): Option[MetricDimensions] = {
+    val context = MetricContext(
+      measurement,
+      metadata.destinations.map(d => MetricDestination(d.topic, d.partition.flatMap(_.toIntOption))),
+      metadata.group
+    )
+    config.measurementSetup(context).map(dimensionPolicy.project(metadata, _))
+  }
 
+  private def durationMeasurement(operation: KafkaOperation): Measurement = operation match {
+    case KafkaOperation.Process => Measurement.ProcessDuration
+    case KafkaOperation.Send    => Measurement.SendDuration
+    case KafkaOperation.Commit  => Measurement.CommitDuration
+    case KafkaOperation.Receive => Measurement.DeliveredMessages
+  }
+
+  def deliveryEnabled: Boolean = true
+
+  // The policy needs completion metadata, so duration tracking remains active even when the policy suppresses writes.
   def durationEnabled(operation: KafkaOperation): Boolean = operation match {
-    case KafkaOperation.Process => config.processEnabled
-    case KafkaOperation.Send    => config.sendEnabled
-    case KafkaOperation.Commit  => config.commitEnabled
+    case KafkaOperation.Process => true
+    case KafkaOperation.Send    => true
+    case KafkaOperation.Commit  => true
     case KafkaOperation.Receive => false // Delivery events are not poll-duration measurements.
   }
 
@@ -49,30 +66,24 @@ private[otel4s] final class KafkaMetricObservation[F[_]: Applicative](
     else
       metrics.observer[A](
         operation,
-        completion => dimensionPolicy.project(completion.result.fold(metadata)(resultMetadata))
+        completion => dimensions(durationMeasurement(operation), completion.result.fold(metadata)(resultMetadata))
       )
 
   def delivered(counts: => Map[KafkaDestination, Long], group: Option[String]): F[Unit] =
-    if (!deliveryEnabled) Applicative[F].unit
-    else
-      counts.toList.traverse_ { case (destination, count) =>
-        metrics.delivered(dimensionPolicy.project(KafkaOperationMetadata(Set(destination), group)), count)
-      }
+    counts.toList.traverse_ { case (destination, count) =>
+      dimensions(Measurement.DeliveredMessages, KafkaOperationMetadata(Set(destination), group))
+        .traverse_(metrics.delivered(_, count))
+    }
 
   def submitted(counts: => Map[KafkaDestination, Long]): F[Unit] =
-    if (!config.sentCountsEnabled) Applicative[F].unit
-    else
-      counts.toList.traverse_ { case (destination, count) =>
-        metrics.submitted(dimensionPolicy.project(KafkaOperationMetadata(Set(destination))), count)
-      }
+    counts.toList.traverse_ { case (destination, count) =>
+      dimensions(Measurement.SubmittedMessages, KafkaOperationMetadata(Set(destination)))
+        .traverse_(metrics.submitted(_, count))
+    }
 
   def recordSendAttempt(topic: String, partition: Option[Int], error: Option[Throwable]): F[Unit] =
-    if (!config.sentCountsEnabled) Applicative[F].unit
-    else
-      metrics.sent(
-        dimensionPolicy.project(
-          KafkaOperationMetadata(Set(KafkaDestination(topic, partition.filter(_ >= 0).map(_.toString))))
-        ),
-        error
-      )
+    dimensions(
+      Measurement.SendAttempt,
+      KafkaOperationMetadata(Set(KafkaDestination(topic, partition.filter(_ >= 0).map(_.toString))))
+    ).traverse_(metrics.sent(_, error))
 }

@@ -64,6 +64,49 @@ val processOnlyConfig = metricsConfig
 Templates suppress concrete destination and partition labels. Supply deterministic,
 non-throwing mapping functions. Disabled measurements skip their destination mapping.
 
+## Selective measurements
+
+Use `modifyMeasurementSetup` to retain the current dimension policy while selecting
+which measurements to record or changing their dimensions. Returning `None` suppresses
+the measurement; returning a setup whose destination mapping yields `None` only omits
+the destination label.
+
+```scala mdoc:silent
+import fs2.kafka.otel4s.metrics.{Measurement, MeasurementSetup}
+
+val selectiveConfig = metricsConfig.modifyMeasurementSetup { (ctx, setup) =>
+  if (ctx.destinations.exists(_.topic == "healthchecks")) None
+  else ctx.measurement match {
+    case Measurement.ProcessDuration => setup.map(_.withConsumerGroup(false))
+    case _ => setup
+  }
+}
+
+val replacementConfig = KafkaMetrics.Config.default.withMeasurementSetup { ctx =>
+  ctx.measurement match {
+    case Measurement.ProcessDuration =>
+      Some(MeasurementSetup.default.withDestinationNames(Set("orders")))
+    case _ => None
+  }
+}
+```
+
+`withMeasurementSetup` replaces previous setup hooks, modifiers, and destination or
+partition settings. `modifyMeasurementSetup` wraps the current policy, including its
+`None` results. Destination and partition helpers transform retained setups in call
+order. The `without…` helpers are policy modifiers too: a later replacement or
+modifier can restore measurements they suppressed.
+
+Hooks run at duration completion or count recording. A duration covers the complete
+operation, so a multi-topic duration is kept or dropped as a whole. Submission and
+delivery counts are selected per input destination bucket. Send duration contexts use
+acknowledgment coordinates when available; submission counts use input coordinates.
+Supply deterministic, non-throwing hooks. Empty operations skip hooks. Suppressed
+measurements still resolve metadata and run the policy; durations still incur timing
+and completion handling. Rejected setups skip dimension mapping and metric writes.
+See the [reference](../reference/metrics.md#measurement-policy)
+for the complete recording contract.
+
 ## Explicit operations
 
 Use the low-level handles when your application owns the send, handler, or commit effect.

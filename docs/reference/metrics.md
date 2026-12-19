@@ -88,11 +88,71 @@ metadata without inventing broker-assigned partitions.
 Keys, offsets, client IDs, batch sizes, and arbitrary trace attributes are excluded.
 Applications remain responsible for keeping configured group, endpoint, and destination
 values bounded. Attribute mappings are evaluated at operation completion or delivery/submission/attempt recording.
-Keep mapping functions deterministic; disabled metrics do not evaluate their metadata
-or destination mapping.
+Keep mapping functions deterministic. Suppressed measurements still resolve metadata
+and run the setup policy, but skip destination mapping and metric writes.
 
 Metric writes delegate directly to otel4s instruments. Supply deterministic, non-throwing
 destination mappings. Instrument acquisition failures are visible to the caller.
+
+## Measurement policy
+
+`KafkaMetrics.Config.withMeasurementSetup` accepts
+`MetricContext => Option[MeasurementSetup]`. `MetricContext` exposes the measurement
+kind, a set of `MetricDestination(topic, partition)` coordinates, and an optional
+consumer group. Topic and partition stay associated, including in multi-topic
+batches. Message keys, offsets, outcomes, elapsed time, and measurement values are
+not exposed to this policy.
+
+| Measurement kind | Hook boundary and metadata |
+| --- | --- |
+| `SendDuration` | First terminal logical send completion; acknowledgment coordinates when available on success, input coordinates on failure/cancellation |
+| `ProcessDuration` | Record or batch handler completion; input record coordinates and consumer group |
+| `CommitDuration` | Commit completion; committed topic-partitions and consumer group |
+| `SubmittedMessages` | Successful outer submission, per input destination bucket; no broker outcome is inferred |
+| `SendAttempt` | Explicit per-record attempt recording; supplied coordinates |
+| `DeliveredMessages` | Delivery recording before handlers, per destination bucket; consumer group when supplied |
+
+A successful send with empty acknowledgment metadata falls back to input coordinates.
+Unknown partitions appear as `None`. Submission and explicit attempt counts use the
+same counter but have distinct policy contexts; explicit attempts remain additive.
+
+`MeasurementSetup.default` omits destination and partition labels and includes the
+consumer group when available. Setups support bounded destination mappings/names,
+partition inclusion, and consumer-group inclusion. They preserve the destination,
+template, and partition rules described above. Server address and port remain global
+configuration. Instrument names, units, timing, outcome classification, and arbitrary
+attributes cannot be changed through the setup.
+
+A `None` setup suppresses one complete duration or one count bucket. It does not
+suppress the business effect or change duration tracking and acknowledgment ownership.
+A multi-topic duration is indivisible: rejecting any part through the policy rejects
+the complete measurement. Returning `None` from a destination mapping instead retains
+the measurement without a destination label. Rejected setups skip dimension mapping.
+
+`withMeasurementSetup` replaces the existing policy, including earlier destination
+and partition settings, modifiers, and `without…` helpers. `modifyMeasurementSetup` wraps that policy
+and receives its current result, including `None`; it may suppress, transform, or
+restore a setup. Modifiers compose in call order. `withDestinationMapping`,
+`withDestinationNames`, `withPartitionIds`, and `withoutPartitionIds` transform only
+retained setups, preserving suppression. The default policy retains every measurement
+with `MeasurementSetup.default`.
+
+The `withoutProcessing`, `withoutSends`, `withoutCommits`, `withoutDeliveryCounts`,
+and `withoutSentCounts` helpers compose through the same policy. Each suppresses its
+measurement kinds while retaining other setups. `withoutSentCounts` suppresses both
+submission and explicit attempt counts. These helpers evaluate the earlier policy
+before suppressing its result. A later modifier can restore a setup, and a later
+replacement policy discards all earlier suppression. There are no independent global
+enablement flags or precedence rules.
+
+Suppressed measurements still resolve metadata and evaluate the policy. Suppressed
+durations still incur timing and completion handling; rejected setups skip dimension
+projection and metric writes. Empty operations skip hooks. Duration hooks run only
+on completion: abandoned sends
+never evaluate their duration hook, repeated or concurrent awaits record at most
+one duration, and hook evaluation is outside the frozen elapsed interval. Policies
+and mappings must be deterministic and non-throwing. They do not run inside a separate
+error-isolation mechanism; telemetry failures follow the existing recording behavior.
 
 ## Instrumentation ownership
 

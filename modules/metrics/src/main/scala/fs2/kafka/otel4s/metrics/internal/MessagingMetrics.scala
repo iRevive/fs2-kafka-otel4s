@@ -48,7 +48,7 @@ private[otel4s] final class MessagingMetrics[F[_]: Applicative] private (
   // Select dimensions at completion so acknowledged metadata is available.
   def observer[A](
       operation: KafkaOperation,
-      dimensions: OperationCompletion[A] => MetricDimensions
+      dimensions: OperationCompletion[A] => Option[MetricDimensions]
   ): OperationObserver[F, A] =
     new OperationObserver[F, A] {
       def start(time: OperationStart): F[ObservedOperation[F, A]] =
@@ -73,12 +73,14 @@ private[otel4s] final class MessagingMetrics[F[_]: Applicative] private (
       histogram: Histogram[F, Double],
       operation: String,
       operationType: Option[String],
-      dimensions: OperationCompletion[A] => MetricDimensions,
+      dimensions: OperationCompletion[A] => Option[MetricDimensions],
       completion: OperationCompletion[A]
   ): F[Unit] = {
-    val base = attributes(operation, dimensions(completion)) ++
-      operationType.fold(Attributes.empty)(value => Attributes(Attribute("messaging.operation.type", value)))
-    histogram.record(completion.time.elapsed.toUnit(TimeUnit.SECONDS), base ++ outcomeAttributes(completion.outcome))
+    dimensions(completion).traverse_ { selected =>
+      val base = attributes(operation, selected) ++
+        operationType.fold(Attributes.empty)(value => Attributes(Attribute("messaging.operation.type", value)))
+      histogram.record(completion.time.elapsed.toUnit(TimeUnit.SECONDS), base ++ outcomeAttributes(completion.outcome))
+    }
   }
 
   /** Call once per delivery at the chosen application boundary, before processing. Empty deliveries emit nothing. */

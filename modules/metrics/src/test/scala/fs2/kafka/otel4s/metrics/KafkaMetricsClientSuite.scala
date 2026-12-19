@@ -381,20 +381,26 @@ final class KafkaMetricsClientSuite extends KafkaTelemetryTestSupport {
       )
     }
 
-  test("disabling all metrics skips destination mapping and still runs business operations") {
+  test("disabling all measurements skips dimension mapping and still runs business operations") {
     OtelJavaTestkit.inMemory[IO]().use { kit =>
       implicit val mp: MeterProvider[IO] = kit.meterProvider
       for {
         calls <- Ref.of[IO, Int](0)
         metrics <- KafkaMetrics.create[IO](
-          KafkaMetrics.Config.default.withoutSends.withoutSentCounts.withoutProcessing.withoutCommits.withoutDeliveryCounts
+          KafkaMetrics.Config.default
             .withDestinationMapping(_ => throw new AssertionError("disabled mapping"))
+            .withoutSends
+            .withoutSentCounts
+            .withoutProcessing
+            .withoutCommits
+            .withoutDeliveryCounts
         )
         _ <- metrics.producerMetrics
           .produce(ProducerRecords.one(ProducerRecord("orders", "key", "value")))(_ =>
             calls.update(_ + 1).as(IO.pure(Chunk.empty[(ProducerRecord[String, String], RecordMetadata)]))
           )
           .flatten
+        _ <- metrics.producerMetrics.recordSendAttempt("orders", Some(0), None)
         consumer = metrics.consumerMetrics(Some("workers"))
         record = ConsumerRecord("orders", 0, 1L, "key", "value")
         _ <- consumer.receive(Chunk.singleton(record))(calls.update(_ + 1))

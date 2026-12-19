@@ -59,26 +59,21 @@ object KafkaMetrics {
     */
   sealed trait Config {
 
-    /** Whether record and batch processing durations are recorded. Enabled by default. */
-    def processEnabled: Boolean
+    private[metrics] def measurementSetup: MetricContext => Option[MeasurementSetup]
 
-    /** Whether logical send durations are recorded. Sent-message counts are configured separately. */
-    def sendEnabled: Boolean
+    /** Replaces the measurement policy, including earlier destination/partition settings and modifiers. `None`
+      * suppresses one complete duration or one destination count bucket. This also replaces earlier disable helpers.
+      * Hooks run at duration completion or count recording and must be deterministic and non-throwing. Suppression does
+      * not skip business effects or duration tracking. Empty inputs skip hooks. Suppressed measurements still resolve
+      * metadata and run the policy.
+      */
+    def withMeasurementSetup(f: MetricContext => Option[MeasurementSetup]): Config
 
-    /** Whether offset-commit durations are recorded. Enabled by default. */
-    def commitEnabled: Boolean
-
-    /** Whether explicit and managed receive boundaries count delivered messages. Enabled by default. */
-    def deliveryEnabled: Boolean
-
-    /** Whether successful submissions and explicit send attempts count messages. Enabled by default. */
-    def sentCountsEnabled: Boolean
-
-    /** Whether uniquely known partition IDs accompany concrete destination names. Disabled by default. */
-    def partitionIdsEnabled: Boolean
-
-    /** Maps topics to bounded concrete names or templates. The default omits destination labels. */
-    def destination: String => Option[Destination]
+    /** Wraps the current policy. The modifier receives its result, including `None`, and may change or suppress it.
+      * Modifiers and disable helpers compose in call order; later policies may restore suppressed setups. Later
+      * dimension helpers transform only retained setups.
+      */
+    def modifyMeasurementSetup(f: (MetricContext, Option[MeasurementSetup]) => Option[MeasurementSetup]): Config
 
     /** Logical broker or service address included in measurements, when configured. */
     def serverAddress: Option[String]
@@ -87,27 +82,46 @@ object KafkaMetrics {
     def serverPort: Option[Int]
 
     /** Disables record and batch processing durations. Handler execution and delivery counts are preserved. */
-    def withoutProcessing: Config
+    final def withoutProcessing: Config =
+      modifyMeasurementSetup { (ctx, setup) =>
+        if (ctx.measurement == Measurement.ProcessDuration) None else setup
+      }
 
     /** Disables logical send durations. Submission and acknowledgment still execute, and [[withoutSentCounts]]
       * independently controls message counts.
       */
-    def withoutSends: Config
+    final def withoutSends: Config =
+      modifyMeasurementSetup { (ctx, setup) =>
+        if (ctx.measurement == Measurement.SendDuration) None else setup
+      }
 
     /** Disables offset-commit durations. Commit effects still execute. */
-    def withoutCommits: Config
+    final def withoutCommits: Config =
+      modifyMeasurementSetup { (ctx, setup) =>
+        if (ctx.measurement == Measurement.CommitDuration) None else setup
+      }
 
     /** Disables delivered-message counts. Processing durations remain independently configured. */
-    def withoutDeliveryCounts: Config
+    final def withoutDeliveryCounts: Config =
+      modifyMeasurementSetup { (ctx, setup) =>
+        if (ctx.measurement == Measurement.DeliveredMessages) None else setup
+      }
 
     /** Disables automatic submission counts and explicit per-record send counts. Send durations are configured
       * separately.
       */
-    def withoutSentCounts: Config
+    final def withoutSentCounts: Config =
+      modifyMeasurementSetup { (ctx, setup) =>
+        ctx.measurement match {
+          case Measurement.SubmittedMessages | Measurement.SendAttempt => None
+          case _                                                       => setup
+        }
+      }
 
-    /** Replaces topic-label projection. Return a bounded [[Destination.Name]], a low-cardinality
-      * [[Destination.Template]], or `None` to omit the destination. Templates suppress concrete names and partitions.
-      * Multi-topic operations retain a template only when every topic maps to the same template.
+    /** Replaces topic-label projection on retained setups from the current policy. Return a bounded
+      * [[Destination.Name]], a low-cardinality [[Destination.Template]], or `None` to omit the destination. Templates
+      * suppress concrete names and partitions. Multi-topic operations retain a template only when every topic maps to
+      * the same template.
       *
       * Mapping functions must be deterministic and non-throwing. Disabled measurements skip mapping.
       *
@@ -162,36 +176,23 @@ object KafkaMetrics {
     /** Enables duration and message-count metrics with destination and partition dimensions omitted. */
     def default: Config =
       Impl(
-        processEnabled = true,
-        sendEnabled = true,
-        commitEnabled = true,
-        deliveryEnabled = true,
-        sentCountsEnabled = true,
-        partitionIdsEnabled = false,
-        destination = _ => None,
+        measurementSetup = _ => Some(MeasurementSetup.default),
         serverAddress = None,
         serverPort = None
       )
 
     private final case class Impl(
-        processEnabled: Boolean,
-        sendEnabled: Boolean,
-        commitEnabled: Boolean,
-        deliveryEnabled: Boolean,
-        sentCountsEnabled: Boolean,
-        partitionIdsEnabled: Boolean,
-        destination: String => Option[Destination],
+        measurementSetup: MetricContext => Option[MeasurementSetup],
         serverAddress: Option[String],
         serverPort: Option[Int]
     ) extends Config {
-      def withoutProcessing: Config = copy(processEnabled = false)
-      def withoutSends: Config = copy(sendEnabled = false)
-      def withoutCommits: Config = copy(commitEnabled = false)
-      def withoutDeliveryCounts: Config = copy(deliveryEnabled = false)
-      def withoutSentCounts: Config = copy(sentCountsEnabled = false)
-      def withDestinationMapping(mapping: String => Option[Destination]): Config = copy(destination = mapping)
-      def withPartitionIds: Config = copy(partitionIdsEnabled = true)
-      def withoutPartitionIds: Config = copy(partitionIdsEnabled = false)
+      def withMeasurementSetup(f: MetricContext => Option[MeasurementSetup]): Config = copy(measurementSetup = f)
+      def modifyMeasurementSetup(f: (MetricContext, Option[MeasurementSetup]) => Option[MeasurementSetup]): Config =
+        copy(measurementSetup = ctx => f(ctx, measurementSetup(ctx)))
+      def withDestinationMapping(mapping: String => Option[Destination]): Config =
+        modifyMeasurementSetup((_, setup) => setup.map(_.withDestinationMapping(mapping)))
+      def withPartitionIds: Config = modifyMeasurementSetup((_, setup) => setup.map(_.withPartitionIds(true)))
+      def withoutPartitionIds: Config = modifyMeasurementSetup((_, setup) => setup.map(_.withPartitionIds(false)))
       def withServerAddress(address: String, port: Option[Int]): Config =
         copy(serverAddress = Some(address), serverPort = port)
     }

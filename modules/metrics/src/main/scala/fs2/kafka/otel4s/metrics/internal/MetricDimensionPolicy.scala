@@ -17,16 +17,16 @@
 package fs2.kafka.otel4s.metrics.internal
 
 import fs2.kafka.otel4s.internal.KafkaOperationMetadata
-import fs2.kafka.otel4s.metrics.KafkaMetrics
+import fs2.kafka.otel4s.metrics.{KafkaMetrics, MeasurementSetup}
 import fs2.kafka.otel4s.metrics.KafkaMetrics.Destination
 
 /** Projects operation metadata according to the configured destination, partition, and endpoint policies. Projection is
-  * evaluated when an enabled measurement is recorded.
+  * evaluated when a retained measurement is recorded.
   */
 private[otel4s] final class MetricDimensionPolicy(config: KafkaMetrics.Config) {
-  def project(metadata: KafkaOperationMetadata): MetricDimensions = {
+  def project(metadata: KafkaOperationMetadata, setup: MeasurementSetup): MetricDimensions = {
     val topics = metadata.destinations.map(_.topic)
-    val projected = topics.toList.map(config.destination)
+    val projected = topics.toList.map(setup.destination)
 
     val destination =
       if (topics.size == 1) projected.head
@@ -41,10 +41,10 @@ private[otel4s] final class MetricDimensionPolicy(config: KafkaMetrics.Config) {
       destination = destination.collect { case Destination.Name(value) => value },
       destinationTemplate = destination.collect { case Destination.Template(value) => value },
       partition = Option.when(
-        config.partitionIdsEnabled && topics.size == 1 && partitions.size == 1 &&
+        setup.partitionIdsEnabled && topics.size == 1 && partitions.size == 1 &&
           metadata.destinations.forall(_.partition.nonEmpty)
       )(partitions.head),
-      consumerGroup = metadata.group,
+      consumerGroup = if (setup.consumerGroupEnabled) metadata.group else None,
       serverAddress = config.serverAddress,
       serverPort = config.serverPort
     )
