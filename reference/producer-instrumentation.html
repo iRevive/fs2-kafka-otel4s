@@ -79,12 +79,15 @@
     <li class="level2 nav-leaf"><a href="../getting-started/consumers.html">Consumers</a></li>
     <li class="level2 nav-leaf"><a href="../getting-started/producers.html">Producers</a></li>
     <li class="level2 nav-leaf"><a href="../getting-started/configuration.html">Configuration</a></li>
+    <li class="level2 nav-leaf"><a href="../getting-started/metrics.html">Metrics</a></li>
+    <li class="level2 nav-leaf"><a href="../getting-started/telemetry.html">Tracing and metrics together</a></li>
     <li class="level1 nav-header">Interactive guides</li>
     <li class="level2 nav-leaf"><a href="../interactive-guides/consumer-tracing.html">Consumer tracing configurator</a></li>
     <li class="level2 nav-leaf"><a href="../interactive-guides/producer-tracing.html">Producer tracing configurator</a></li>
     <li class="level1 nav-header">API reference</li>
     <li class="level2 nav-leaf"><a href="low-level-api.html">Low-level API</a></li>
     <li class="level2 active nav-leaf"><a href="#">Producer instrumentation</a></li>
+    <li class="level2 nav-leaf"><a href="metrics.html">Messaging metrics</a></li>
     <li class="level1 nav-header">Project documentation</li>
     <li class="level2 nav-leaf"><a href="../project/compliance-matrix.html">Compliance Matrix</a></li>
   </ul>
@@ -395,13 +398,12 @@
         </ol>
         <p>Run both stages with <code>.flatten</code>:</p>
         <pre class="keep-together pdf epub"><code class="nohighlight"><span class="identifier">producer</span><span>.</span><span class="identifier">produce</span><span>(</span><span class="identifier">records</span><span>).</span><span class="identifier">flatten</span></code></pre>
-        <p>Running only the outer effect leaves the send span open. Create spans end after submission,
-        before Kafka acknowledgment.</p>
+        <p>Running only the outer effect leaves the send span open. Create spans end before submission.
+        The send span duration includes any delay before acknowledgment is evaluated.</p>
         <p>Repeated or concurrent evaluation of the same acknowledgment runs the underlying effect each time.
-        The first completion finalizes the send span. Each evaluation keeps its own result, error, or cancellation.
-        Concurrent successful evaluations may add broker-result attributes before the span ends, including while
-        another evaluation is finalizing a failure or cancellation. A failed or canceled span can therefore carry
-        broker-result metadata. Acknowledgment results are not cached, and no background work is started.</p>
+        The first terminal outcome adds broker-result attributes on success and finalizes the send span.
+        Each evaluation keeps its own result, error, or cancellation. Later evaluations cannot alter the span.
+        Acknowledgment results are not cached, and no background work is started.</p>
         <p>With the default send-span finalization strategy:</p>
         <ul>
           <li>an outer submission failure ends the send span with error status;</li>
@@ -434,7 +436,9 @@
         
         <h2 id="client-free-operations" class="section"><a class="anchor-link left" href="#client-free-operations"><i class="icofont-laika link">&#xef71;</i></a>Client-free operations</h2>
         <p><code>KafkaTracer.producerSpans(ProducerMetadata.Provider.constant(metadata))</code> creates a handle without a Kafka client.
-        The producer adapter exposes its handle through <code>.spans</code>. Both use the same implementation and tracing rules.</p>
+        The producer adapter exposes its handle through <code>.spans</code>. Both use the same implementation and tracing rules.
+        On a combined <code>InstrumentedKafkaProducer</code>, <code>.spans</code> also emits tracing only.
+        Use <code>KafkaTelemetry.producerTelemetry(metadata)</code> for caller-owned sends requiring both signals.</p>
         <p>Call <code>spans.produce(records)(send)</code>. The callback must publish the prepared records it receives
         and return the two-stage fs2-kafka effect.</p>
         <p>Empty input calls <code>send</code> without metadata lookup or spans. A noop handle also skips header propagation.</p>

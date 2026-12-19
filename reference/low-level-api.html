@@ -79,12 +79,15 @@
     <li class="level2 nav-leaf"><a href="../getting-started/consumers.html">Consumers</a></li>
     <li class="level2 nav-leaf"><a href="../getting-started/producers.html">Producers</a></li>
     <li class="level2 nav-leaf"><a href="../getting-started/configuration.html">Configuration</a></li>
+    <li class="level2 nav-leaf"><a href="../getting-started/metrics.html">Metrics</a></li>
+    <li class="level2 nav-leaf"><a href="../getting-started/telemetry.html">Tracing and metrics together</a></li>
     <li class="level1 nav-header">Interactive guides</li>
     <li class="level2 nav-leaf"><a href="../interactive-guides/consumer-tracing.html">Consumer tracing configurator</a></li>
     <li class="level2 nav-leaf"><a href="../interactive-guides/producer-tracing.html">Producer tracing configurator</a></li>
     <li class="level1 nav-header">API reference</li>
     <li class="level2 active nav-leaf"><a href="#">Low-level API</a></li>
     <li class="level2 nav-leaf"><a href="producer-instrumentation.html">Producer instrumentation</a></li>
+    <li class="level2 nav-leaf"><a href="metrics.html">Messaging metrics</a></li>
     <li class="level1 nav-header">Project documentation</li>
     <li class="level2 nav-leaf"><a href="../project/compliance-matrix.html">Compliance Matrix</a></li>
   </ul>
@@ -102,6 +105,7 @@
     <li class="level1 nav-leaf"><a href="#bound-consumer-operations">Bound consumer operations</a></li>
     <li class="level1 nav-leaf"><a href="#offset-only-commits">Offset-only commits</a></li>
     <li class="level1 nav-leaf"><a href="#producer-operations-without-a-client">Producer operations without a client</a></li>
+    <li class="level1 nav-leaf"><a href="#metrics-and-combined-operations">Metrics and combined operations</a></li>
   </ul>
 
   <p class="footer"></p>
@@ -203,6 +207,24 @@ spans.receiveCommittable(records)(effect)     receive          withReceiveSpanSe
           <li><code>Provider.constant</code> to store metadata without retaining a client.</li>
         </ul>
         <p>See <a href="../getting-started/configuration.html#resource-binding-and-tracer-reuse">Configuration</a> for resource binding, tracer reuse, and metadata-provider lifetimes.</p>
+        
+        <h2 id="metrics-and-combined-operations" class="section"><a class="anchor-link left" href="#metrics-and-combined-operations"><i class="icofont-laika link">&#xef71;</i></a>Metrics and combined operations</h2>
+        <p>The standalone <code>KafkaMetrics</code> factory exposes <code>consumerMetrics(groupId)</code> and
+        <code>producerMetrics</code> for caller-owned effects. <code>KafkaTelemetry</code> exposes
+        <code>consumerTelemetry(metadata)</code> and <code>producerTelemetry(metadata)</code> to compose both
+        signals through one lifecycle. Its <code>consumerSpans</code> / <code>producerSpans</code> methods select
+        tracing only, and <code>consumerMetrics</code> / <code>producerMetrics</code> select metrics only.</p>
+        <p>Use a single handle for each operation. In particular, <code>.spans</code> on an
+        <code>InstrumentedKafkaProducer</code> remains tracing only; the producer&#39;s normal <code>produce</code>
+        method observes both enabled signals. Nesting a low-level handle around an already
+        instrumented operation would duplicate observations.</p>
+        <p>Combined and metrics consumer <code>process</code> primitives do not count delivery or commit
+        offsets. Their <code>receive</code> primitives mark an explicit delivery boundary; managed
+        consumer methods already mark that boundary. Batched commit pipes observe each
+        original committer&#39;s commit call without counting deliveries or processing.</p>
+        <p>See the <a href="../getting-started/metrics.html">metrics guide</a> and
+        <a href="../getting-started/telemetry.html">combined telemetry guide</a> for compiled examples,
+        configuration, signal selection, and producer submission/acknowledgment behavior.</p>
 
         
 <hr class="footer-rule"/>

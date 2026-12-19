@@ -79,12 +79,15 @@
     <li class="level2 nav-leaf"><a href="../getting-started/consumers.html">Consumers</a></li>
     <li class="level2 nav-leaf"><a href="../getting-started/producers.html">Producers</a></li>
     <li class="level2 nav-leaf"><a href="../getting-started/configuration.html">Configuration</a></li>
+    <li class="level2 nav-leaf"><a href="../getting-started/metrics.html">Metrics</a></li>
+    <li class="level2 nav-leaf"><a href="../getting-started/telemetry.html">Tracing and metrics together</a></li>
     <li class="level1 nav-header">Interactive guides</li>
     <li class="level2 active nav-leaf"><a href="#">Consumer tracing configurator</a></li>
     <li class="level2 nav-leaf"><a href="producer-tracing.html">Producer tracing configurator</a></li>
     <li class="level1 nav-header">API reference</li>
     <li class="level2 nav-leaf"><a href="../reference/low-level-api.html">Low-level API</a></li>
     <li class="level2 nav-leaf"><a href="../reference/producer-instrumentation.html">Producer instrumentation</a></li>
+    <li class="level2 nav-leaf"><a href="../reference/metrics.html">Messaging metrics</a></li>
     <li class="level1 nav-header">Project documentation</li>
     <li class="level2 nav-leaf"><a href="../project/compliance-matrix.html">Compliance Matrix</a></li>
   </ul>
@@ -118,8 +121,8 @@
         <h1 id="consumer-tracing-configurator" class="title">Consumer tracing configurator</h1>
         <p>Choose tracing options, inspect the spans, and copy the Scala example.
         Disabling spans keeps processing and commits enabled.</p>
-        <p>Choose one or three messages in one partition. There is no active application span; the consume helpers keep a
-        receive span active while processing when receive tracing is enabled.</p>
+        <p>Choose one or three messages in one partition. There is no active application span; the consume helpers end the
+        receive span before processing when receive tracing is enabled.</p>
         
         <h2 id="configure-your-consumer" class="section"><a class="anchor-link left" href="#configure-your-consumer"><i class="icofont-laika link">&#xef71;</i></a>Configure your consumer</h2>
         <div class="tracing-explorer" data-consumer-explorer data-explorer-panel hidden>
@@ -209,7 +212,7 @@
             </tr>
           </tbody>
         </table>
-        <p>The consume helpers keep receive open during processing, then commit after it ends.
+        <p>The consume helpers end receive before processing and commit after successful processing.
         A failed or canceled handler skips the commit. With <code>recordsTraced</code>, receive ends before processing.</p>
         <p>The stream example uses <code>consumer.spans.commitBatchWithin</code> for traced commits. Disabling commit spans
         switches to the standard fs2-kafka pipe. Both pipes commit offsets.</p>

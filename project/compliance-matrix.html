@@ -79,12 +79,15 @@
     <li class="level2 nav-leaf"><a href="../getting-started/consumers.html">Consumers</a></li>
     <li class="level2 nav-leaf"><a href="../getting-started/producers.html">Producers</a></li>
     <li class="level2 nav-leaf"><a href="../getting-started/configuration.html">Configuration</a></li>
+    <li class="level2 nav-leaf"><a href="../getting-started/metrics.html">Metrics</a></li>
+    <li class="level2 nav-leaf"><a href="../getting-started/telemetry.html">Tracing and metrics together</a></li>
     <li class="level1 nav-header">Interactive guides</li>
     <li class="level2 nav-leaf"><a href="../interactive-guides/consumer-tracing.html">Consumer tracing configurator</a></li>
     <li class="level2 nav-leaf"><a href="../interactive-guides/producer-tracing.html">Producer tracing configurator</a></li>
     <li class="level1 nav-header">API reference</li>
     <li class="level2 nav-leaf"><a href="../reference/low-level-api.html">Low-level API</a></li>
     <li class="level2 nav-leaf"><a href="../reference/producer-instrumentation.html">Producer instrumentation</a></li>
+    <li class="level2 nav-leaf"><a href="../reference/metrics.html">Messaging metrics</a></li>
     <li class="level1 nav-header">Project documentation</li>
     <li class="level2 active nav-leaf"><a href="#">Compliance Matrix</a></li>
   </ul>
@@ -98,6 +101,7 @@
   <p class="header"><a href="#">Compliance Matrix</a></p>
 
   <ul class="nav-list">
+    <li class="level1 nav-leaf"><a href="#consumer-and-metrics-coverage">Consumer and metrics coverage</a></li>
   </ul>
 
   <p class="footer"></p>
@@ -107,7 +111,7 @@
       <main class="content">
 
         <h1 id="compliance-matrix" class="title">Compliance Matrix</h1>
-        <p>This is a living producer-side matrix for the current implementation.</p>
+        <p>This matrix records the implemented producer behavior and the application-level consumer and metric boundaries.</p>
         <p>It is intentionally scoped:</p>
         <ul>
           <li>it compares this repository against the OpenTelemetry messaging/propagation spec points that are relevant to the current code</li>
@@ -134,12 +138,12 @@
           </thead>
           <tbody>
             <tr>
-              <td>Producer scope</td>
+              <td>Producer and consumer scope</td>
               <td>Messaging conventions cover producer and consumer spans</td>
               <td>Kafka instrumentation covers producer and consumer</td>
-              <td>Producer only</td>
+              <td>Producer sends, consumer delivery, processing, and commits</td>
               <td>Partial</td>
-              <td>Consumer tracing is not implemented here yet.</td>
+              <td>Application delivery is observed; Java poll timing and native client statistics are outside this API.</td>
             </tr>
             <tr>
               <td>Injection on traced send</td>
@@ -247,6 +251,62 @@
             </tr>
           </tbody>
         </table>
+        
+        <h2 id="consumer-and-metrics-coverage" class="section"><a class="anchor-link left" href="#consumer-and-metrics-coverage"><i class="icofont-laika link">&#xef71;</i></a>Consumer and metrics coverage</h2>
+        <p>These boundaries describe the implementation and its tests; they do not claim
+        parity with all Java client instrumentation internals.</p>
+        <table>
+          <thead>
+            <tr>
+              <th>Boundary</th>
+              <th>Current behavior</th>
+              <th>Verification</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Managed delivery</td>
+              <td>Counts each delivered record before handlers; receive spans finish before managed processing</td>
+              <td>Consumer orchestration and combined consumer suites</td>
+            </tr>
+            <tr>
+              <td>Processing</td>
+              <td>Record or batch handler duration; processing alone does not count delivery or commit</td>
+              <td>Metrics and combined consumer suites</td>
+            </tr>
+            <tr>
+              <td>Offset commits</td>
+              <td>Measures actual commit effects after batching, preserving each original committer</td>
+              <td>Commit batching and combined consumer suites</td>
+            </tr>
+            <tr>
+              <td>Logical send</td>
+              <td>Submission through first observed terminal await; repeated awaits retain business semantics</td>
+              <td>Producer lifecycle and combined producer suites</td>
+            </tr>
+            <tr>
+              <td>Sent messages</td>
+              <td>Successful outer submissions count immediately; failed/canceled submissions omit unknown partial sends</td>
+              <td>Producer submission suite using fs2-kafka and MockProducer</td>
+            </tr>
+            <tr>
+              <td>Per-record outcomes</td>
+              <td>Explicit hook for separately owned physical sends; no automatic callback adapter</td>
+              <td>Metrics client and instrument suites</td>
+            </tr>
+            <tr>
+              <td>Naming and dimensions</td>
+              <td>Generated experimental specifications plus independent literal-name expectations</td>
+              <td>MessagingMetricSpecSuite and tracing expectation suites</td>
+            </tr>
+            <tr>
+              <td>Java poll and native statistics</td>
+              <td>Not implemented</td>
+              <td>Not advertised as measured</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>See the <a href="../reference/metrics.html">metrics reference</a> for coverage limits.</p>
 
         
 <hr class="footer-rule"/>

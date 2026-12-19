@@ -79,12 +79,15 @@
     <li class="level2 nav-leaf"><a href="getting-started/consumers.html">Consumers</a></li>
     <li class="level2 nav-leaf"><a href="getting-started/producers.html">Producers</a></li>
     <li class="level2 nav-leaf"><a href="getting-started/configuration.html">Configuration</a></li>
+    <li class="level2 nav-leaf"><a href="getting-started/metrics.html">Metrics</a></li>
+    <li class="level2 nav-leaf"><a href="getting-started/telemetry.html">Tracing and metrics together</a></li>
     <li class="level1 nav-header">Interactive guides</li>
     <li class="level2 nav-leaf"><a href="interactive-guides/consumer-tracing.html">Consumer tracing configurator</a></li>
     <li class="level2 nav-leaf"><a href="interactive-guides/producer-tracing.html">Producer tracing configurator</a></li>
     <li class="level1 nav-header">API reference</li>
     <li class="level2 nav-leaf"><a href="reference/low-level-api.html">Low-level API</a></li>
     <li class="level2 nav-leaf"><a href="reference/producer-instrumentation.html">Producer instrumentation</a></li>
+    <li class="level2 nav-leaf"><a href="reference/metrics.html">Messaging metrics</a></li>
     <li class="level1 nav-header">Project documentation</li>
     <li class="level2 nav-leaf"><a href="project/compliance-matrix.html">Compliance Matrix</a></li>
   </ul>
@@ -109,7 +112,7 @@
       <main class="content">
 
         <h1 id="fs2-kafka-otel4s" class="title">fs2-kafka-otel4s</h1>
-        <p>OpenTelemetry tracing for <a href="https://github.com/typelevel/fs2-kafka">fs2-kafka</a>, using <a href="https://github.com/typelevel/otel4s">otel4s</a>.</p>
+        <p>OpenTelemetry tracing and metrics for <a href="https://github.com/typelevel/fs2-kafka">fs2-kafka</a>, using <a href="https://github.com/typelevel/otel4s">otel4s</a>.</p>
         
         <h2 id="quick-start" class="section"><a class="anchor-link left" href="#quick-start"><i class="icofont-laika link">&#xef71;</i></a>Quick start</h2>
         <p>Add the trace module dependency:</p>
@@ -153,6 +156,8 @@
           <li><a href="getting-started/configuration.html">Configuration</a>: control spans, attributes, message keys, and tracer reuse.</li>
           <li><a href="reference/low-level-api.html">Low-level API</a>: trace operations in your own Kafka loop.</li>
           <li><a href="reference/producer-instrumentation.html">Producer instrumentation</a>: inspect the detailed span and propagation rules.</li>
+          <li><a href="getting-started/metrics.html">Metrics</a>: independent messaging measurements and per-measurement configuration.</li>
+          <li><a href="getting-started/telemetry.html">Combined telemetry</a>: tracing and metrics with one operation owner.</li>
         </ul>
 
         

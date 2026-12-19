@@ -79,12 +79,15 @@
     <li class="level2 active nav-leaf"><a href="#">Consumers</a></li>
     <li class="level2 nav-leaf"><a href="producers.html">Producers</a></li>
     <li class="level2 nav-leaf"><a href="configuration.html">Configuration</a></li>
+    <li class="level2 nav-leaf"><a href="metrics.html">Metrics</a></li>
+    <li class="level2 nav-leaf"><a href="telemetry.html">Tracing and metrics together</a></li>
     <li class="level1 nav-header">Interactive guides</li>
     <li class="level2 nav-leaf"><a href="../interactive-guides/consumer-tracing.html">Consumer tracing configurator</a></li>
     <li class="level2 nav-leaf"><a href="../interactive-guides/producer-tracing.html">Producer tracing configurator</a></li>
     <li class="level1 nav-header">API reference</li>
     <li class="level2 nav-leaf"><a href="../reference/low-level-api.html">Low-level API</a></li>
     <li class="level2 nav-leaf"><a href="../reference/producer-instrumentation.html">Producer instrumentation</a></li>
+    <li class="level2 nav-leaf"><a href="../reference/metrics.html">Messaging metrics</a></li>
     <li class="level1 nav-header">Project documentation</li>
     <li class="level2 nav-leaf"><a href="../project/compliance-matrix.html">Compliance Matrix</a></li>
   </ul>
@@ -178,7 +181,7 @@
           <li>Receive, process, and commit are separate root spans. Each starts a trace.</li>
           <li>Incoming message contexts are attached as span links.</li>
           <li>Commit spans are always roots, independent of any active application span.</li>
-          <li>Bars show span lifetimes. The receive span is named <code>poll &lt;topic&gt;</code>.</li>
+          <li>Bars show span lifetimes. The receive span is named <code>poll &lt;topic&gt;</code> and ends before handlers run.</li>
         </ul>
         
         <h3 id="per-record-handler" class="section"><a class="anchor-link left" href="#per-record-handler"><i class="icofont-laika link">&#xef71;</i></a>Per-record handler</h3>
@@ -187,18 +190,18 @@
         <pre><code class="text">Input chunk: [m1, m2, m3]
 
                          time --&gt;
-                    +--------+--------+--------+--------+
-handler             |handle  |handle  |handle  |commit  |
-                    |  m1    |  m2    |  m3    |offsets |
-                    +--------+--------+--------+--------+
+                    +--------+--------+--------+--------+--------+
+work                |deliver |handle  |handle  |handle  |commit  |
+                    | chunk  |  m1    |  m2    |  m3    |offsets |
+                    +--------+--------+--------+--------+--------+
 
-Span lifetime                                             Controlled by
---------------------------------------------------------  -------------------------
-  receive           [=========================]           withReceiveSpanSetup
-  process (m1)      [=======]                             withProcessSpanSetup
-  process (m2)               [=======]                    withProcessSpanSetup
-  process (m3)                        [=======]           withProcessSpanSetup
-  commit                                       [=======]  withCommitSpanSetup</code></pre>
+Span lifetime                                                         Controlled by
+--------------------------------------------------------------------  ----------------------------
+receive             [=======]                                         withReceiveSpanSetup
+process (m1)                 [=======]                                withProcessSpanSetup
+process (m2)                          [=======]                       withProcessSpanSetup
+process (m3)                                   [=======]              withProcessSpanSetup
+commit                                                  [=======]     withCommitSpanSetup</code></pre>
         
         <h3 id="chunk-handler" class="section"><a class="anchor-link left" href="#chunk-handler"><i class="icofont-laika link">&#xef71;</i></a>Chunk handler</h3>
         <p>Use <code>consumeChunkTraced</code> to handle a whole chunk, for example to batch writes or deduplicate records.
@@ -217,16 +220,16 @@ Span lifetime                                             Controlled by
         <pre><code class="text">Input chunk: [m1, m2, m3]
 
                          time --&gt;
-                    +--------------------------+--------+
-handler             | handleChunk([m1,m2,m3])  |commit  |
-                    |       called once        |offsets |
-                    +--------------------------+--------+
+                    +--------+--------------------------+--------+
+work                |deliver | handleChunk([m1,m2,m3])   |commit  |
+                    | chunk  |       called once        |offsets |
+                    +--------+--------------------------+--------+
 
-Span lifetime                                             Controlled by
---------------------------------------------------------  -------------------------
-  receive           [=========================]           withReceiveSpanSetup
-  process batch     [=========================]           withBatchProcessSpanSetup
-  commit                                       [=======]  withCommitSpanSetup</code></pre>
+Span lifetime                                                         Controlled by
+--------------------------------------------------------------------  ----------------------------
+receive             [=======]                                         withReceiveSpanSetup
+process batch                [=========================]              withBatchProcessSpanSetup
+commit                                                  [=======]     withCommitSpanSetup</code></pre>
         
         <h4 id="add-a-child-span-for-each-processed-message" class="section"><a class="anchor-link left" href="#add-a-child-span-for-each-processed-message"><i class="icofont-laika link">&#xef71;</i></a>Add a child span for each processed message</h4>
         <p>Use an otel4s span inside the chunk callback to add a child span for each message:</p>

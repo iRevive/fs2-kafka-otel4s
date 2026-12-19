@@ -79,12 +79,15 @@
     <li class="level2 nav-leaf"><a href="consumers.html">Consumers</a></li>
     <li class="level2 nav-leaf"><a href="producers.html">Producers</a></li>
     <li class="level2 active nav-leaf"><a href="#">Configuration</a></li>
+    <li class="level2 nav-leaf"><a href="metrics.html">Metrics</a></li>
+    <li class="level2 nav-leaf"><a href="telemetry.html">Tracing and metrics together</a></li>
     <li class="level1 nav-header">Interactive guides</li>
     <li class="level2 nav-leaf"><a href="../interactive-guides/consumer-tracing.html">Consumer tracing configurator</a></li>
     <li class="level2 nav-leaf"><a href="../interactive-guides/producer-tracing.html">Producer tracing configurator</a></li>
     <li class="level1 nav-header">API reference</li>
     <li class="level2 nav-leaf"><a href="../reference/low-level-api.html">Low-level API</a></li>
     <li class="level2 nav-leaf"><a href="../reference/producer-instrumentation.html">Producer instrumentation</a></li>
+    <li class="level2 nav-leaf"><a href="../reference/metrics.html">Messaging metrics</a></li>
     <li class="level1 nav-header">Project documentation</li>
     <li class="level2 nav-leaf"><a href="../project/compliance-matrix.html">Compliance Matrix</a></li>
   </ul>
@@ -269,7 +272,7 @@
         
         <h2 id="producer-acknowledgment" class="section"><a class="anchor-link left" href="#producer-acknowledgment"><i class="icofont-laika link">&#xef71;</i></a>Producer acknowledgment</h2>
         <p><code>KafkaTracer.create</code>, <code>KafkaTracer.resource</code>, and <code>.traced(config)</code> require an implicit
-        <code>ContextManager[F]</code> and <code>TracerProvider[F]</code>. Get both from the same otel4s instance:</p>
+        <code>Temporal[F]</code>, <code>ContextManager[F]</code> and <code>TracerProvider[F]</code>. Obtain the context manager and tracer provider from the same otel4s instance:</p>
         <pre class="keep-together pdf epub"><code class="nohighlight"><span class="keyword">implicit</span><span> </span><span class="keyword">val</span><span> </span><span class="identifier">tracerProvider</span><span>: </span><span class="type-name">TracerProvider</span><span>[</span><span class="type-name">IO</span><span>] = </span><span class="identifier">otel4s</span><span>.</span><span class="identifier">tracerProvider</span><span>
 </span><span class="keyword">implicit</span><span> </span><span class="keyword">val</span><span> </span><span class="identifier">contextManager</span><span>: </span><span class="type-name">ContextManager</span><span>[</span><span class="type-name">IO</span><span>] = </span><span class="identifier">otel4s</span><span>.</span><span class="identifier">contextManager</span></code></pre>
         <p>For nonempty input, the producer captures the current context before sending records.

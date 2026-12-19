@@ -79,12 +79,15 @@
     <li class="level2 nav-leaf"><a href="consumers.html">Consumers</a></li>
     <li class="level2 active nav-leaf"><a href="#">Producers</a></li>
     <li class="level2 nav-leaf"><a href="configuration.html">Configuration</a></li>
+    <li class="level2 nav-leaf"><a href="metrics.html">Metrics</a></li>
+    <li class="level2 nav-leaf"><a href="telemetry.html">Tracing and metrics together</a></li>
     <li class="level1 nav-header">Interactive guides</li>
     <li class="level2 nav-leaf"><a href="../interactive-guides/consumer-tracing.html">Consumer tracing configurator</a></li>
     <li class="level2 nav-leaf"><a href="../interactive-guides/producer-tracing.html">Producer tracing configurator</a></li>
     <li class="level1 nav-header">API reference</li>
     <li class="level2 nav-leaf"><a href="../reference/low-level-api.html">Low-level API</a></li>
     <li class="level2 nav-leaf"><a href="../reference/producer-instrumentation.html">Producer instrumentation</a></li>
+    <li class="level2 nav-leaf"><a href="../reference/metrics.html">Messaging metrics</a></li>
     <li class="level1 nav-header">Project documentation</li>
     <li class="level2 nav-leaf"><a href="../project/compliance-matrix.html">Compliance Matrix</a></li>
   </ul>
@@ -144,8 +147,8 @@
     .</span><span class="identifier">compile</span><span>
     .</span><span class="identifier">onlyOrError</span></code></pre>
         <p>Use <code>.produce(records).flatten</code> to submit records and wait for Kafka to acknowledge them.
-        The send span ends after acknowledgment. If the returned acknowledgment is evaluated repeatedly
-        or concurrently, the underlying effect runs each time and the send span is finalized once.</p>
+        The send span ends when the returned acknowledgment effect terminates. Delaying its evaluation includes that delay
+        in the span duration. If the returned acknowledgment is evaluated repeatedly or concurrently, the underlying effect runs each time. Only the first terminal outcome annotates and finalizes the send span.</p>
         <p>Use the <a href="../interactive-guides/producer-tracing.html">interactive guide</a> to compare spans and outgoing headers.</p>
         
         <h2 id="single-record-spans" class="section"><a class="anchor-link left" href="#single-record-spans"><i class="icofont-laika link">&#xef71;</i></a>Single-record spans</h2>
