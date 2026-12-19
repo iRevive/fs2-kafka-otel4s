@@ -16,11 +16,12 @@
 
 package fs2.kafka.otel4s.internal
 
-import cats.~>
+import cats.{Applicative, ~>}
+import cats.arrow.FunctionK
 import fs2.kafka.{ProducerRecords, ProducerResult}
 
-/** Prepared signal state, never an executed business effect. The operation runner owns submission and awaiting. Records
-  * are transformed inside either a captured scope or the scope acquired by an observer, never both.
+/** Prepared signal state, never an executed business effect. The core runner owns submission and awaiting. Records are
+  * transformed inside either a captured scope or the scope acquired by an observer, never both.
   */
 private[otel4s] sealed trait KafkaPreparedSend[F[_], K, V] {
   def records: F[ProducerRecords[K, V]]
@@ -28,7 +29,7 @@ private[otel4s] sealed trait KafkaPreparedSend[F[_], K, V] {
 
 private[otel4s] object KafkaPreparedSend {
 
-  /** Context restoration without an observed span. No lifecycle timing is needed. */
+  /** Context restoration without an observed span. No lifecycle timing is needed unless metrics are enabled. */
   final case class Scoped[F[_], K, V](
       records: F[ProducerRecords[K, V]],
       scope: F ~> F
@@ -40,4 +41,6 @@ private[otel4s] object KafkaPreparedSend {
       observer: OperationObserver[F, ProducerResult[K, V]]
   ) extends KafkaPreparedSend[F, K, V]
 
+  def unobserved[F[_]: Applicative, K, V](records: ProducerRecords[K, V]): KafkaPreparedSend[F, K, V] =
+    Scoped(Applicative[F].pure(records), FunctionK.id[F])
 }

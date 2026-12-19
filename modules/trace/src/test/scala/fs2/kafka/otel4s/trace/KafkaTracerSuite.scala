@@ -16,6 +16,8 @@
 
 package fs2.kafka.otel4s.trace
 
+import fs2.kafka.otel4s.internal.StubKafkaConsumer
+
 import fs2.kafka.otel4s.internal.StubKafkaProducer
 
 import cats.effect.IO

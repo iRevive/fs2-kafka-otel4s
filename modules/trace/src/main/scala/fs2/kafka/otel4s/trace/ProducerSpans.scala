@@ -68,7 +68,7 @@ private[otel4s] object ProducerSpans {
   private[otel4s] final class Impl[F[_]: Temporal](
       tracing: ProducerTracing[F]
   ) extends ProducerSpans[F] {
-    private val runner = new KafkaOperationRunner[F]
+    private val runner = new KafkaOperationRunner[F](KafkaObservation.noop[F])
 
     private[trace] def injectHeaders[K, V](record: ProducerRecord[K, V]): F[ProducerRecord[K, V]] =
       tracing.injectHeaders(record)

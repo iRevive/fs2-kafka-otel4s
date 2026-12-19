@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package fs2.kafka.otel4s.trace
+package fs2.kafka.otel4s.internal
 
 import scala.collection.immutable.SortedSet
 import scala.concurrent.duration.FiniteDuration
