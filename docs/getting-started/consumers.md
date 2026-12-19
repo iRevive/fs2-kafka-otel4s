@@ -50,7 +50,7 @@ The diagrams show one chunk with all spans enabled and no active application spa
 - Receive, process, and commit are separate root spans. Each starts a trace.
 - Incoming message contexts are attached as span links.
 - Commit spans are always roots, independent of any active application span.
-- Bars show span lifetimes. The receive span is named `poll <topic>`.
+- Bars show span lifetimes. The receive span is named `poll <topic>` and ends before handlers run.
 
 ### Per-record handler
 
@@ -61,18 +61,18 @@ See the [quick start](../index.md#quick-start) for code.
 Input chunk: [m1, m2, m3]
 
                          time -->
-                    +--------+--------+--------+--------+
-handler             |handle  |handle  |handle  |commit  |
-                    |  m1    |  m2    |  m3    |offsets |
-                    +--------+--------+--------+--------+
+                    +--------+--------+--------+--------+--------+
+work                |deliver |handle  |handle  |handle  |commit  |
+                    | chunk  |  m1    |  m2    |  m3    |offsets |
+                    +--------+--------+--------+--------+--------+
 
-Span lifetime                                             Controlled by
---------------------------------------------------------  -------------------------
-  receive           [=========================]           withReceiveSpanSetup
-  process (m1)      [=======]                             withProcessSpanSetup
-  process (m2)               [=======]                    withProcessSpanSetup
-  process (m3)                        [=======]           withProcessSpanSetup
-  commit                                       [=======]  withCommitSpanSetup
+Span lifetime                                                         Controlled by
+--------------------------------------------------------------------  ----------------------------
+receive             [=======]                                         withReceiveSpanSetup
+process (m1)                 [=======]                                withProcessSpanSetup
+process (m2)                          [=======]                       withProcessSpanSetup
+process (m3)                                   [=======]              withProcessSpanSetup
+commit                                                  [=======]     withCommitSpanSetup
 ```
 
 ### Chunk handler
@@ -98,16 +98,16 @@ def consumeChunkBatches(implicit contextManager: ContextManager[IO], tracerProvi
 Input chunk: [m1, m2, m3]
 
                          time -->
-                    +--------------------------+--------+
-handler             | handleChunk([m1,m2,m3])  |commit  |
-                    |       called once        |offsets |
-                    +--------------------------+--------+
+                    +--------+--------------------------+--------+
+work                |deliver | handleChunk([m1,m2,m3])   |commit  |
+                    | chunk  |       called once        |offsets |
+                    +--------+--------------------------+--------+
 
-Span lifetime                                             Controlled by
---------------------------------------------------------  -------------------------
-  receive           [=========================]           withReceiveSpanSetup
-  process batch     [=========================]           withBatchProcessSpanSetup
-  commit                                       [=======]  withCommitSpanSetup
+Span lifetime                                                         Controlled by
+--------------------------------------------------------------------  ----------------------------
+receive             [=======]                                         withReceiveSpanSetup
+process batch                [=========================]              withBatchProcessSpanSetup
+commit                                                  [=======]     withCommitSpanSetup
 ```
 
 #### Add a child span for each processed message

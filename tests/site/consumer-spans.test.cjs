@@ -23,7 +23,7 @@ for (const method of ["record", "chunk", "stream"]) {
         }
         if (!state.incoming) assert.deepEqual(span.links, []);
         if (span.scope === "orders-app") {
-          assert.equal(span.parent, state.process ? method === "chunk" ? "batch" : `process-${Number(span.record.slice(1)) - 1}` : state.receive && method !== "stream" ? "receive" : null);
+          assert.equal(span.parent, state.process ? method === "chunk" ? "batch" : `process-${Number(span.record.slice(1)) - 1}` : null);
           assert.deepEqual(span.links, []);
         }
       }
@@ -115,7 +115,7 @@ for (const method of ["record", "chunk", "stream"]) {
         assert.equal(children.length, state.children ? Number(count) : 0);
         for (const child of children) {
           const index = Number(child.record.slice(1)) - 1;
-          assert.equal(child.parent, state.process ? method === "chunk" ? "batch" : `process-${index}` : state.receive && method !== "stream" ? "receive" : null);
+          assert.equal(child.parent, state.process ? method === "chunk" ? "batch" : `process-${index}` : null);
           assert.equal(child.name, "handle order");
           assert.deepEqual(child.attributes, []);
           assert.deepEqual(child.links, []);
@@ -136,7 +136,7 @@ for (const method of ["record", "chunk", "stream"]) {
             const messageLinks = span.links.filter(link => typeof link === "string");
             assert.equal(messageLinks.length, state.incoming ? method === "chunk" ? Number(count) : 1 : 0);
             const ambientLinks = span.links.filter(link => typeof link === "object");
-            assert.deepEqual(ambientLinks.map(link => link.target), parented && state.receive && method !== "stream" ? ["span-receive"] : []);
+            assert.deepEqual(ambientLinks.map(link => link.target), []);
             if (parented) assert(messageLinks.includes(message), "parenting must retain the message link");
           } else if (span.scope === "fs2.kafka") assert.equal(span.parent, null);
           if (span.parent) assert(view.spans.some(s => s.id === span.parent) || view.contexts.some(c => c.id === span.parent));
@@ -164,5 +164,14 @@ test("singleton batch attributes follow the operation's record-count rules", () 
     const span = view.spans.find(s => s.id === id);
     assert.equal(attribute(span, "messaging.batch.message_count"), undefined);
     assert.equal(attribute(span, "kafka.offset").value, "1");
+  }
+});
+
+test("managed receive ends before every handler", () => {
+  for (const method of ["record", "chunk", "stream"]) {
+    const view = describe({ method, children: true });
+    const receive = view.spans.find(s => s.id === "receive");
+    for (const span of view.spans.filter(s => s.kind === "CONSUMER" || s.scope === "orders-app"))
+      assert(receive.start + receive.length <= span.start);
   }
 });
