@@ -65,10 +65,14 @@ lazy val root = tlCrossRootProject.aggregate(
 )
 
 lazy val core = project
+  .enablePlugins(BuildInfoPlugin)
   .in(file("modules/core"))
   .settings(munitDependencies)
   .settings(
     name := "fs2-kafka-otel4s-core",
+    buildInfoPackage := "fs2.kafka.otel4s",
+    buildInfoOptions += sbtbuildinfo.BuildInfoOption.PackagePrivate,
+    buildInfoKeys := Seq[BuildInfoKey]("version" -> version.value),
     libraryDependencies ++= Seq(
       "org.typelevel" %% "cats-effect-kernel" % Versions.catsEffect,
       "org.typelevel" %% "fs2-kafka" % Versions.fs2kafka,
@@ -77,7 +81,6 @@ lazy val core = project
   )
 
 lazy val trace = project
-  .enablePlugins(BuildInfoPlugin)
   .in(file("modules/trace"))
   .settings(munitDependencies)
   .settings(
@@ -89,23 +92,14 @@ lazy val trace = project
       "org.typelevel" %% "otel4s-oteljava-testkit" % Versions.otel4s % Test,
       "org.typelevel" %% "otel4s-semconv-experimental" % Versions.otel4s % Test,
     ),
-    buildInfoPackage := "fs2.kafka.otel4s.trace",
-    buildInfoOptions += sbtbuildinfo.BuildInfoOption.PackagePrivate,
-    buildInfoKeys := Seq[BuildInfoKey](
-      "version" -> version.value
-    )
   )
   .dependsOn(core % "compile->compile;test->test")
 
 lazy val metrics = project
-  .enablePlugins(BuildInfoPlugin)
   .in(file("modules/metrics"))
   .settings(munitDependencies)
   .settings(
     name := "fs2-kafka-otel4s-metrics",
-    buildInfoPackage := "fs2.kafka.otel4s.metrics",
-    buildInfoOptions += sbtbuildinfo.BuildInfoOption.PackagePrivate,
-    buildInfoKeys := Seq[BuildInfoKey]("version" -> version.value),
     libraryDependencies ++= Seq(
       "org.typelevel" %% "otel4s-core-metrics" % Versions.otel4s,
       "org.typelevel" %% "otel4s-oteljava-testkit" % Versions.otel4s % Test,
