@@ -36,48 +36,110 @@ private[otel4s] final class ConsumerOperationExecutor[F[_]: Temporal](
 ) { self =>
   private val runner = new KafkaOperationRunner[F](observation)
 
-  private def run[A](operation: KafkaOperation, dimensions: Option[String] => KafkaOperationMetadata)(
-      prepare: (ConsumerTracing[F], ConsumerMetadata) => F[Option[OperationObserver[F, A]]]
-  )(fa: F[A]): F[A] =
-    if (tracing.isEmpty && !observation.durationEnabled(operation)) fa
-    else
-      metadata.get.flatMap { resolved =>
-        val trace = tracing.traverse(value => prepare(value, resolved)).map(_.flatten)
-        runner.run(operation, dimensions(resolved.groupId), trace)(fa)
+  // Signal policy is fixed for this handle. Select execution once, before processing records.
+  private trait Execution {
+    def run[A](dimensions: Option[String] => KafkaOperationMetadata)(
+        prepare: (ConsumerTracing[F], ConsumerMetadata) => F[Option[OperationObserver[F, A]]]
+    )(fa: F[A]): F[A]
+  }
+
+  private val passthrough = new Execution {
+    def run[A](dimensions: Option[String] => KafkaOperationMetadata)(
+        prepare: (ConsumerTracing[F], ConsumerMetadata) => F[Option[OperationObserver[F, A]]]
+    )(fa: F[A]): F[A] = fa
+  }
+
+  private def execution(operation: KafkaOperation): Execution =
+    tracing match {
+      case Some(value) =>
+        new Execution {
+          def run[A](dimensions: Option[String] => KafkaOperationMetadata)(
+              prepare: (ConsumerTracing[F], ConsumerMetadata) => F[Option[OperationObserver[F, A]]]
+          )(fa: F[A]): F[A] =
+            metadata.get.flatMap { resolved =>
+              runner.run(operation, dimensions(resolved.groupId), prepare(value, resolved))(fa)
+            }
+        }
+      case None if observation.durationEnabled(operation) =>
+        new Execution {
+          def run[A](dimensions: Option[String] => KafkaOperationMetadata)(
+              prepare: (ConsumerTracing[F], ConsumerMetadata) => F[Option[OperationObserver[F, A]]]
+          )(fa: F[A]): F[A] =
+            metadata.get.flatMap { resolved =>
+              runner.run(
+                operation,
+                dimensions(resolved.groupId),
+                Temporal[F].pure(Option.empty[OperationObserver[F, A]])
+              )(fa)
+            }
+        }
+      case None => passthrough
+    }
+
+  private val processing = execution(KafkaOperation.Process)
+  private val committing = execution(KafkaOperation.Commit)
+
+  private trait Receive {
+    def apply[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A]
+  }
+
+  private val receiving: Receive = tracing match {
+    case Some(value) =>
+      new Receive {
+        def apply[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
+          metadata.get.flatMap { resolved =>
+            runner.delivered(records, resolved.groupId) *>
+              runner.run(
+                KafkaOperation.Receive,
+                KafkaRecordMetadata.consumer(records, resolved.groupId),
+                value.receive[K, V, A](records, resolved)
+              )(fa)
+          }
       }
+    case None if observation.deliveryEnabled =>
+      new Receive {
+        def apply[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
+          metadata.get.flatMap { resolved =>
+            runner.delivered(records, resolved.groupId) *>
+              runner.run(
+                KafkaOperation.Receive,
+                KafkaRecordMetadata.consumer(records, resolved.groupId),
+                Temporal[F].pure(Option.empty[OperationObserver[F, A]])
+              )(fa)
+          }
+      }
+    case None =>
+      new Receive {
+        def apply[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = fa
+      }
+  }
 
   final def process[K: KafkaMessageKey, V, A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] =
-    run(KafkaOperation.Process, KafkaRecordMetadata.consumer(Chunk.singleton(record), _))((value, resolved) =>
+    processing.run(KafkaRecordMetadata.consumer(Chunk.singleton(record), _))((value, resolved) =>
       value.process[K, V, A](record, resolved)
     )(fa)
 
   final def processBatch[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
     if (records.isEmpty) fa
     else
-      run(KafkaOperation.Process, KafkaRecordMetadata.consumer(records, _))((value, resolved) =>
+      processing.run(KafkaRecordMetadata.consumer(records, _))((value, resolved) =>
         value.processBatch[K, V, A](records, resolved)
       )(fa)
 
   final def receive[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-    if (records.isEmpty || (tracing.isEmpty && !observation.deliveryEnabled)) fa
-    else
-      metadata.get.flatMap { resolved =>
-        val trace = tracing.traverse(_.receive[K, V, A](records, resolved)).map(_.flatten)
-        runner.delivered(records, resolved.groupId) *>
-          runner.run(KafkaOperation.Receive, KafkaRecordMetadata.consumer(records, resolved.groupId), trace)(fa)
-      }
+    if (records.isEmpty) fa else receiving(records)(fa)
 
   final def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] =
     if (offsets.isEmpty) fa
     else
-      run(KafkaOperation.Commit, KafkaRecordMetadata.offsets(offsets, _))((value, resolved) =>
+      committing.run(KafkaRecordMetadata.offsets(offsets, _))((value, resolved) =>
         value.commitOffsets[A](offsets, resolved)
       )(fa)
 
   final def commit[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
     if (records.isEmpty) fa
     else
-      run(KafkaOperation.Commit, KafkaRecordMetadata.consumer(records, _))((value, resolved) =>
+      committing.run(KafkaRecordMetadata.consumer(records, _))((value, resolved) =>
         value.commit[K, V, A](records, resolved)
       )(fa)
 

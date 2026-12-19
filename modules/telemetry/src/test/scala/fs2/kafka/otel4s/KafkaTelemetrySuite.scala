@@ -75,7 +75,9 @@ final class KafkaTelemetrySuite extends KafkaTelemetryTestSupport {
         _ <- operations.receive(Chunk.singleton(record))(calls.update(_ + 1))
         result <- operations.process(record)(calls.update(_ + 1).as(42))
         _ <- operations.commitOffsets(offsets)(calls.update(_ + 1))
-        _ <- telemetry.producerTelemetry(producerMetadata).produce(records)(producer.produce).flatten
+        producerOperations = telemetry.producerTelemetry(producerMetadata)
+        _ <- producerOperations.produce(records)(producer.produce).flatten
+        _ <- producerOperations.recordSendAttempt("audit", Some(1), Some(new IllegalArgumentException("broker")))
         count <- calls.get
         completions <- producer.getCompletions
         captured <- producer.getCaptured
@@ -127,6 +129,15 @@ final class KafkaTelemetrySuite extends KafkaTelemetryTestSupport {
                       Attributes(
                         Attribute("messaging.system.name", "kafka"),
                         Attribute("messaging.operation.name", "send")
+                      )
+                    ),
+                  PointExpectation
+                    .numeric(1L)
+                    .attributesExact(
+                      Attributes(
+                        Attribute("messaging.system.name", "kafka"),
+                        Attribute("messaging.operation.name", "send"),
+                        Attribute("error.type", "java.lang.IllegalArgumentException")
                       )
                     )
                 )

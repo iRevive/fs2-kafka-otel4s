@@ -31,6 +31,50 @@ import org.typelevel.otel4s.oteljava.testkit.metrics.{MetricExpectation, PointEx
 import org.typelevel.otel4s.oteljava.testkit.trace.{SpanExpectation, StatusExpectation, TraceForestExpectation}
 
 final class KafkaTransactionalTelemetrySuite extends KafkaTelemetryTestSupport {
+  test("disabled signals delegate nonempty transactions to the raw producer overrides") {
+    OtelJavaTestkit.inMemory[IO]().use { kit =>
+      implicit val tp: TracerProvider[IO] = kit.tracerProvider
+      implicit val mp: MeterProvider[IO] = kit.meterProvider
+      implicit val cm: ContextManager[IO] = kit.contextManager
+      val records = ProducerRecords.one(ProducerRecord("orders", "key", "value"))
+      for {
+        calls <- Ref.of[IO, Vector[String]](Vector.empty)
+        settings = ProducerSettings[IO, String, String](Serializer.asNull[IO, String], Serializer.asNull[IO, String])
+        raw = new StubKafkaProducer[String, String](settings) {
+          override def produceTransactionally(
+              batch: ProducerRecords[String, String]
+          ): IO[ProducerResult[String, String]] =
+            IO(assertEquals(batch, records)) *> calls.update(_ :+ "transaction").as(Chunk.empty)
+          override def produceAndCommitTransactionally(
+              batch: TransactionalProducerRecords[IO, String, String]
+          ): IO[ProducerResult[String, String]] =
+            IO(assertEquals(batch.flatMap(_.records), records)) *> calls.update(_ :+ "commit").as(Chunk.empty)
+        }
+        telemetry <- KafkaTelemetry.create[IO](KafkaTelemetry.Config.default.withoutTracing.withoutMetrics)
+        producer = telemetry.producer(raw)
+        offset = CommittableOffset[IO](
+          new TopicPartition("input", 0),
+          new OffsetAndMetadata(42L),
+          KafkaCommitter[IO](
+            _ => IO.raiseError(new AssertionError("unexpected commit")),
+            IO.raiseError(new AssertionError("unexpected metadata"))
+          )
+        )
+        _ <- producer.produceTransactionally(records)
+        _ <- producer.produceAndCommitTransactionally(
+          Chunk.singleton(CommittableProducerRecords.one(ProducerRecord("orders", "key", "value"), offset))
+        )
+        recorded <- calls.get
+        spans <- kit.finishedSpans
+        data <- kit.collectMetrics
+      } yield {
+        assertEquals(recorded, Vector("transaction", "commit"))
+        assertSpans(spans, TraceForestExpectation.empty)
+        assertMetrics(data)
+      }
+    }
+  }
+
   test("transaction offset failure preserves an already successful send in both signals") {
     OtelJavaTestkit.inMemory[IO]().use { kit =>
       implicit val tp: TracerProvider[IO] = kit.tracerProvider

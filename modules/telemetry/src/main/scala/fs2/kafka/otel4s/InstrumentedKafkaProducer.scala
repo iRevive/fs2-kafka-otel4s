@@ -65,22 +65,38 @@ object InstrumentedKafkaProducer {
     val client = Option.when(tracing.nonEmpty || hasMetrics)(
       new KafkaProducerClient[F, K, V](producer, records => operations.produce(records)(producer.produce))
     )
+    val injectRecord: ProducerRecord[K, V] => F[ProducerRecord[K, V]] =
+      prepared.fold[ProducerRecord[K, V] => F[ProducerRecord[K, V]]](Temporal[F].pure(_))(value =>
+        value.injectHeaders(_)
+      )
+    val injectRecords: ProducerRecords[K, V] => F[ProducerRecords[K, V]] =
+      prepared.fold[ProducerRecords[K, V] => F[ProducerRecords[K, V]]](Temporal[F].pure(_))(value =>
+        value.injectHeaders(_)
+      )
+    val runTransaction: ProducerRecords[K, V] => F[ProducerResult[K, V]] =
+      client.fold[ProducerRecords[K, V] => F[ProducerResult[K, V]]](producer.produceTransactionally(_))(value =>
+        value.produceTransactionally(_)
+      )
+    val runTransactionAndCommit: TransactionalProducerRecords[F, K, V] => F[ProducerResult[K, V]] =
+      client.fold[TransactionalProducerRecords[F, K, V] => F[ProducerResult[K, V]]](
+        producer.produceAndCommitTransactionally(_)
+      )(value => value.produceAndCommitTransactionally(_))
     new KafkaProducerDelegate[F, K, V](producer) with InstrumentedKafkaProducer[F, K, V] {
       val underlying: KafkaProducer.WithSettings[F, K, V] = producer
       val spans: ProducerSpans[F] =
         prepared.fold(ProducerSpans.noop[F])(value => ProducerSpans(value))
       def injectHeaders(record: ProducerRecord[K, V]): F[ProducerRecord[K, V]] =
-        prepared.fold(Temporal[F].pure(record))(_.injectHeaders(record))
+        injectRecord(record)
       def injectHeaders(records: ProducerRecords[K, V]): F[ProducerRecords[K, V]] =
-        prepared.fold(Temporal[F].pure(records))(_.injectHeaders(records))
+        injectRecords(records)
       override def produce(records: ProducerRecords[K, V]): F[F[ProducerResult[K, V]]] =
         operations.produce(records)(underlying.produce)
       override def produceTransactionally(records: ProducerRecords[K, V]): F[ProducerResult[K, V]] =
-        client.fold(underlying.produceTransactionally(records))(_.produceTransactionally(records))
+        runTransaction(records)
       override def produceAndCommitTransactionally(
           records: TransactionalProducerRecords[F, K, V]
       ): F[ProducerResult[K, V]] =
-        client.fold(underlying.produceAndCommitTransactionally(records))(_.produceAndCommitTransactionally(records))
+        runTransactionAndCommit(records)
       def withSerializers[K2, V2](
           key: KeySerializer[F, K2],
           value: ValueSerializer[F, V2]

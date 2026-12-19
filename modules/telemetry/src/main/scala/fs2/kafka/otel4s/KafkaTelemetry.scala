@@ -166,7 +166,11 @@ object KafkaTelemetry {
     }
 
     def producerTelemetry(metadata: ProducerMetadata.Provider[F]): ProducerTelemetry[F] =
-      ProducerTelemetry.create(tracing.map(_.producer(metadata)), metricHandle.producerMetrics, runner)
+      ProducerTelemetry.create(
+        tracing.map(_.producer(metadata)),
+        metrics.map(_ => metricHandle.producerMetrics),
+        runner
+      )
 
     def consumerTelemetry(metadata: ConsumerMetadata.Provider[F]): ConsumerTelemetry[F] =
       ConsumerTelemetry.fromExecutor(consumerExecutor(metadata))

@@ -16,6 +16,7 @@
 
 package fs2.kafka.otel4s
 
+import cats.Applicative
 import fs2.kafka._
 import fs2.kafka.otel4s.internal.KafkaOperationRunner
 import fs2.kafka.otel4s.metrics.ProducerMetrics
@@ -36,20 +37,62 @@ sealed trait ProducerTelemetry[F[_]] {
 }
 
 object ProducerTelemetry {
-  private[otel4s] def create[F[_]](
+  private[otel4s] def create[F[_]: Applicative](
       tracing: Option[ProducerTracing[F]],
-      metrics: ProducerMetrics[F],
+      metrics: Option[ProducerMetrics[F]],
       runner: KafkaOperationRunner[F]
   ): ProducerTelemetry[F] =
-    new ProducerTelemetry[F] {
-      def produce[K: KafkaMessageKey, V](records: ProducerRecords[K, V])(
-          send: ProducerRecords[K, V] => F[F[ProducerResult[K, V]]]
-      ): F[F[ProducerResult[K, V]]] =
-        tracing match {
-          case Some(value) => runner.send(records, value.prepare(records))(send)
-          case None        => metrics.produce(records)(send)
-        }
-      def recordSendAttempt(topic: String, partition: Option[Int], error: Option[Throwable]): F[Unit] =
-        metrics.recordSendAttempt(topic, partition, error)
+    (tracing, metrics) match {
+      case (Some(t), Some(m)) => new TracingAndMetrics(t, m, runner)
+      case (Some(t), None)    => new TracingOnly(t, runner)
+      case (None, Some(m))    => new MetricsOnly(m)
+      case (None, None)       => new Passthrough[F]
     }
+
+  private abstract class Tracing[F[_]](
+      tracing: ProducerTracing[F],
+      runner: KafkaOperationRunner[F]
+  ) extends ProducerTelemetry[F] {
+    def produce[K: KafkaMessageKey, V](records: ProducerRecords[K, V])(
+        send: ProducerRecords[K, V] => F[F[ProducerResult[K, V]]]
+    ): F[F[ProducerResult[K, V]]] =
+      runner.send(records, tracing.prepare(records))(send)
+
+  }
+
+  private final class TracingAndMetrics[F[_]](
+      tracing: ProducerTracing[F],
+      metrics: ProducerMetrics[F],
+      runner: KafkaOperationRunner[F]
+  ) extends Tracing[F](tracing, runner) {
+    def recordSendAttempt(topic: String, partition: Option[Int], error: Option[Throwable]): F[Unit] =
+      metrics.recordSendAttempt(topic, partition, error)
+  }
+
+  private final class TracingOnly[F[_]: Applicative](
+      tracing: ProducerTracing[F],
+      runner: KafkaOperationRunner[F]
+  ) extends Tracing[F](tracing, runner) {
+    def recordSendAttempt(topic: String, partition: Option[Int], error: Option[Throwable]): F[Unit] =
+      Applicative[F].unit
+  }
+
+  private final class MetricsOnly[F[_]](metrics: ProducerMetrics[F]) extends ProducerTelemetry[F] {
+    def produce[K: KafkaMessageKey, V](records: ProducerRecords[K, V])(
+        send: ProducerRecords[K, V] => F[F[ProducerResult[K, V]]]
+    ): F[F[ProducerResult[K, V]]] =
+      metrics.produce(records)(send)
+
+    def recordSendAttempt(topic: String, partition: Option[Int], error: Option[Throwable]): F[Unit] =
+      metrics.recordSendAttempt(topic, partition, error)
+  }
+
+  private final class Passthrough[F[_]: Applicative] extends ProducerTelemetry[F] {
+    def produce[K: KafkaMessageKey, V](records: ProducerRecords[K, V])(
+        send: ProducerRecords[K, V] => F[F[ProducerResult[K, V]]]
+    ): F[F[ProducerResult[K, V]]] = send(records)
+
+    def recordSendAttempt(topic: String, partition: Option[Int], error: Option[Throwable]): F[Unit] =
+      Applicative[F].unit
+  }
 }
