@@ -22,7 +22,7 @@ import cats.syntax.all._
 import fs2.{Chunk, Stream}
 import fs2.kafka.consumer.KafkaConsumeChunk.CommitNow
 import fs2.kafka.{CommittableConsumerRecord, ConsumerRecord, KafkaConsumer}
-import fs2.kafka.otel4s.trace.internal.KafkaTracing
+import fs2.kafka.otel4s.trace.internal.{ConsumerOperationExecutor, KafkaTracing}
 
 /** A consumer-bound tracing handle for `fs2-kafka`.
   *
@@ -221,13 +221,14 @@ object TracedKafkaConsumer {
       tracing: KafkaTracing[F]
   ) extends TracedKafkaConsumer[F, K, V] {
 
-    override val spans: ConsumerSpans[F] =
-      ConsumerSpans[F](
-        ConsumerMetadata.Provider.fromConsumer(underlying),
-        tracing.consumer
-      )
+    private val executor = new ConsumerOperationExecutor[F](
+      ConsumerMetadata.Provider.fromConsumer(underlying),
+      tracing.consumer
+    )
 
-    private val client = new KafkaConsumerClient[F, K, V](underlying, spans.bind[K, V])
+    override val spans: ConsumerSpans[F] = ConsumerSpans.fromExecutor(executor)
+
+    private val client = new KafkaConsumerClient[F, K, V](underlying, executor.bind[K, V])
 
     override def consumeChunkTraced(f: Chunk[ConsumerRecord[K, V]] => F[CommitNow]): F[Nothing] = client.consumeChunk(f)
     override def consumeRecordTraced[A](f: ConsumerRecord[K, V] => F[A]): F[Nothing] = client.consumeRecord(f)

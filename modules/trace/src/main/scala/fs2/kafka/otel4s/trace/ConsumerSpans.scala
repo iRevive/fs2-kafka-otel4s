@@ -17,11 +17,10 @@
 package fs2.kafka.otel4s.trace
 
 import cats.effect.Temporal
-import cats.syntax.all._
 import fs2.{Chunk, Pipe}
 import fs2.kafka.{CommittableConsumerRecord, CommittableOffset, ConsumerRecord}
-import fs2.kafka.otel4s.internal.{KafkaCommitBatching, KafkaConsumerOperations, OperationLifecycle, OperationObserver}
-import fs2.kafka.otel4s.trace.internal.ConsumerTracing
+import fs2.kafka.otel4s.internal.KafkaCommitBatching
+import fs2.kafka.otel4s.trace.internal.{ConsumerOperationExecutor, ConsumerTracing}
 import org.apache.kafka.clients.consumer.OffsetAndMetadata
 import org.apache.kafka.common.TopicPartition
 import scala.concurrent.duration.FiniteDuration
@@ -63,7 +62,7 @@ import scala.concurrent.duration.FiniteDuration
   * span creation. Handles obtained from [[KafkaTracer.noop]] also evaluate effects directly, without metadata lookup or
   * propagation.
   */
-sealed trait ConsumerSpans[F[_]] { self =>
+sealed trait ConsumerSpans[F[_]] {
 
   /** Evaluates `fa` with single-record tracing from [[KafkaTracer.Config.withProcessSpanSetup]].
     *
@@ -188,19 +187,6 @@ sealed trait ConsumerSpans[F[_]] { self =>
     */
   def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A]
 
-  private[otel4s] def commit[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A]
-
-  private[otel4s] final def bind[K: KafkaMessageKey, V]: KafkaConsumerOperations[F, K, V] =
-    new KafkaConsumerOperations[F, K, V] {
-      def process[A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] = self.process(record)(fa)
-      def processBatch[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-        self.processBatch(records)(fa)
-      def receive[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = self.receive(records)(fa)
-      def commit[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = self.commit(records)(fa)
-      def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] =
-        self.commitOffsets(offsets)(fa)
-    }
-
 }
 
 object ConsumerSpans {
@@ -229,8 +215,11 @@ object ConsumerSpans {
   private[trace] def apply[F[_]: Temporal](
       metadata: ConsumerMetadata.Provider[F],
       tracing: ConsumerTracing[F]
-  ): Impl[F] =
-    new Impl(metadata, tracing)
+  ): ConsumerSpans[F] =
+    fromExecutor(new ConsumerOperationExecutor(metadata, tracing))
+
+  private[trace] def fromExecutor[F[_]](executor: ConsumerOperationExecutor[F]): ConsumerSpans[F] =
+    new Impl(executor)
 
   private[trace] def noop[F[_]]: ConsumerSpans[F] =
     new Noop
@@ -244,44 +233,28 @@ object ConsumerSpans {
         records: Chunk[CommittableConsumerRecord[F, K, V]]
     )(fa: F[A]): F[A] = fa
 
-    private[otel4s] def commit[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] = fa
-
     override def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] = fa
 
   }
 
-  private[trace] final class Impl[F[_]: Temporal](
-      metadata: ConsumerMetadata.Provider[F],
-      tracing: ConsumerTracing[F]
-  ) extends ConsumerSpans[F] {
+  private final class Impl[F[_]](executor: ConsumerOperationExecutor[F]) extends ConsumerSpans[F] {
+    override def process[K: KafkaMessageKey, V, A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] =
+      executor.process(record)(fa)
 
-    private def run[A](prepare: ConsumerMetadata => F[Option[OperationObserver[F, A]]])(fa: F[A]): F[A] =
-      metadata.get.flatMap(prepare).flatMap {
-        case Some(observer) => OperationLifecycle.run(observer)(fa)
-        case None           => fa
-      }
+    override def process[K: KafkaMessageKey, V, A](record: CommittableConsumerRecord[F, K, V])(fa: F[A]): F[A] =
+      executor.process(record.record)(fa)
+
+    override def processBatch[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
+      executor.processBatch(records)(fa)
 
     override def receive[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-      if (records.isEmpty) fa else run[A](tracing.receive[K, V, A](records, _))(fa)
+      executor.receive(records)(fa)
 
     override def receiveCommittable[K: KafkaMessageKey, V, A](
         records: Chunk[CommittableConsumerRecord[F, K, V]]
-    )(fa: F[A]): F[A] = receive(records.map(_.record))(fa)
-
-    override def process[K: KafkaMessageKey, V, A](record: ConsumerRecord[K, V])(fa: F[A]): F[A] =
-      run[A](tracing.process[K, V, A](record, _))(fa)
-
-    override def processBatch[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-      if (records.isEmpty) fa else run[A](tracing.processBatch[K, V, A](records, _))(fa)
-
-    override def process[K: KafkaMessageKey, V, A](record: CommittableConsumerRecord[F, K, V])(fa: F[A]): F[A] =
-      process(record.record)(fa)
-
-    private[otel4s] def commit[K: KafkaMessageKey, V, A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A] =
-      if (records.isEmpty) fa else run[A](tracing.commit[K, V, A](records, _))(fa)
+    )(fa: F[A]): F[A] = executor.receive(records.map(_.record))(fa)
 
     override def commitOffsets[A](offsets: Map[TopicPartition, OffsetAndMetadata])(fa: F[A]): F[A] =
-      if (offsets.isEmpty) fa else run[A](tracing.commitOffsets[A](offsets, _))(fa)
+      executor.commitOffsets(offsets)(fa)
   }
-
 }

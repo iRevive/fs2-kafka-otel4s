@@ -23,8 +23,6 @@ import cats.syntax.all._
 import fs2.{Chunk, Stream}
 import fs2.kafka._
 import fs2.kafka.consumer.KafkaConsumeChunk.CommitNow
-import org.apache.kafka.common.TopicPartition
-import org.apache.kafka.clients.consumer.OffsetAndMetadata
 
 /** Bound primitives supplied by signal adapters. These methods do not own stream delivery or commits. */
 private[otel4s] trait KafkaConsumerOperations[F[_], K, V] {
@@ -32,9 +30,7 @@ private[otel4s] trait KafkaConsumerOperations[F[_], K, V] {
   def processBatch[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A]
   def receive[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A]
   def commit[A](records: Chunk[ConsumerRecord[K, V]])(fa: F[A]): F[A]
-  def commitOffsets[A](
-      offsets: Map[TopicPartition, OffsetAndMetadata]
-  )(fa: F[A]): F[A]
+
 }
 
 /** Owns one delivery boundary, handler execution, and commit after successful processing for each managed chunk. */
