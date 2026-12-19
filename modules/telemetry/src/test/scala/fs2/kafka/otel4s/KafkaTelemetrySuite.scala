@@ -74,6 +74,7 @@ final class KafkaTelemetrySuite extends KafkaTelemetryTestSupport {
         operations = telemetry.consumerTelemetry(consumerMetadata)
         _ <- operations.receive(Chunk.singleton(record))(calls.update(_ + 1))
         result <- operations.process(record)(calls.update(_ + 1).as(42))
+        _ <- operations.processBatch(Chunk.singleton(record))(calls.update(_ + 1))
         _ <- operations.commitOffsets(offsets)(calls.update(_ + 1))
         producerOperations = telemetry.producerTelemetry(producerMetadata)
         _ <- producerOperations.produce(records)(producer.produce).flatten
@@ -85,7 +86,7 @@ final class KafkaTelemetrySuite extends KafkaTelemetryTestSupport {
         data <- kit.collectMetrics
       } yield {
         assertEquals(result, 42)
-        assertEquals(count, 3)
+        assertEquals(count, 4)
         assertEquals(completions, 1)
         assertEquals(captured.exists(_.headers.exists("traceparent")), tracing)
         assertSpans(
@@ -93,6 +94,7 @@ final class KafkaTelemetrySuite extends KafkaTelemetryTestSupport {
           if (tracing)
             TraceForestExpectation.unordered(
               root(SpanExpectation.client("poll orders")),
+              root(SpanExpectation.consumer("process orders")),
               root(SpanExpectation.consumer("process orders")),
               root(SpanExpectation.client("commit orders")),
               root(SpanExpectation.producer("send orders"))
@@ -110,7 +112,7 @@ final class KafkaTelemetrySuite extends KafkaTelemetryTestSupport {
               MetricExpectation
                 .histogram("messaging.process.duration")
                 .exactlyPoints(
-                  PointExpectation.histogram.count(1).attributesExact(consumerAttributes("process"))
+                  PointExpectation.histogram.count(2).attributesExact(consumerAttributes("process"))
                 ),
               MetricExpectation
                 .histogram("messaging.client.operation.duration")

@@ -176,7 +176,7 @@ object KafkaTelemetry {
       ConsumerTelemetry.fromExecutor(consumerExecutor(metadata))
 
     private def consumerExecutor(metadata: ConsumerMetadata.Provider[F]): ConsumerOperationExecutor[F] =
-      new ConsumerOperationExecutor(metadata, tracing.map(_.consumer), observation)
+      ConsumerOperationExecutor.create(metadata, tracing.map(_.consumer), metrics)
 
   }
 }
