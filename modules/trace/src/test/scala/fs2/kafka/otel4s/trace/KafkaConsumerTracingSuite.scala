@@ -64,7 +64,7 @@ final class KafkaConsumerTracingSuite extends KafkaTracingTestSupport {
               )
             )
         )
-        assertExpected(
+        assertSpans(
           finished,
           TraceForestExpectation.unordered(
             root(SpanExpectation.internal("ambient")),
@@ -103,7 +103,7 @@ final class KafkaConsumerTracingSuite extends KafkaTracingTestSupport {
           _ <- IO {
             assertEquals(seen, Some(Chunk.singleton(record)))
             assertEquals(commitCount, 1)
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -173,7 +173,7 @@ final class KafkaConsumerTracingSuite extends KafkaTracingTestSupport {
         spans <- testkit.finishedSpans
       } yield {
         assertEquals(callbackCount, 1)
-        assertExpected(
+        assertSpans(
           spans,
           TraceForestExpectation.unordered(
             root(SpanExpectation.client("poll topic").scopeName("fs2.kafka")),
@@ -241,7 +241,7 @@ final class KafkaConsumerTracingSuite extends KafkaTracingTestSupport {
         _ <- started.get
         duringHandler <- testkit.finishedSpans
         _ <- IO(
-          assertExpected(
+          assertSpans(
             duringHandler,
             TraceForestExpectation.unordered(
               root(SpanExpectation.client("poll topic").status(StatusExpectation.unset))
@@ -252,7 +252,7 @@ final class KafkaConsumerTracingSuite extends KafkaTracingTestSupport {
         _ <- committing.get
         duringCommit <- testkit.finishedSpans
         _ <- IO(
-          assertExpected(
+          assertSpans(
             duringCommit,
             TraceForestExpectation.unordered(
               root(SpanExpectation.client("poll topic").status(StatusExpectation.unset)),
@@ -265,7 +265,7 @@ final class KafkaConsumerTracingSuite extends KafkaTracingTestSupport {
         finished <- testkit.finishedSpans
       } yield {
         assertEquals(result, Left(failure))
-        assertExpected(
+        assertSpans(
           finished,
           TraceForestExpectation.unordered(
             root(SpanExpectation.client("poll topic").status(StatusExpectation.unset)),
@@ -304,7 +304,7 @@ final class KafkaConsumerTracingSuite extends KafkaTracingTestSupport {
         assertEquals(error, Left(failure))
         assertEquals(commitsAfterError, 0)
         assertEquals(commitsAfterCancel, 0)
-        assertExpected(
+        assertSpans(
           finished,
           TraceForestExpectation.unordered(
             root(SpanExpectation.client("poll topic").scopeName("fs2.kafka").status(StatusExpectation.unset)),
@@ -343,7 +343,7 @@ final class KafkaConsumerTracingSuite extends KafkaTracingTestSupport {
           _ <- IO {
             assertEquals(seen, Some(Chunk.singleton(record)))
             assertEquals(commitCount, 1)
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -396,7 +396,7 @@ final class KafkaConsumerTracingSuite extends KafkaTracingTestSupport {
           _ <- IO {
             assertEquals(seen, List(record1, record2))
             assertEquals(commitCount, 2)
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -494,7 +494,7 @@ final class KafkaConsumerTracingSuite extends KafkaTracingTestSupport {
             .attempt
           spans <- testkit.finishedSpans
           _ <- IO {
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(SpanExpectation.client("poll topic").scopeName("fs2.kafka")),
@@ -534,7 +534,7 @@ final class KafkaConsumerTracingSuite extends KafkaTracingTestSupport {
             }
           spans <- testkit.finishedSpans
           _ <- IO {
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(SpanExpectation.internal("ambient-context").scopeName("fs2.kafka.otel4s.tests")),
@@ -585,7 +585,7 @@ final class KafkaConsumerTracingSuite extends KafkaTracingTestSupport {
           _ <- consumerTracer.spans.process(consumed)(IO.unit)
           spans <- testkit.finishedSpans
           _ <- IO {
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(SpanExpectation.internal("producer-root").scopeName("fs2.kafka.otel4s.tests")),
@@ -681,7 +681,7 @@ final class KafkaConsumerTracingSuite extends KafkaTracingTestSupport {
           _ <- consumerTracer.spans.receive(records)(IO.unit)
           spans <- testkit.finishedSpans
           _ <- IO {
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(SpanExpectation.internal("producer-root").scopeName("fs2.kafka.otel4s.tests")),

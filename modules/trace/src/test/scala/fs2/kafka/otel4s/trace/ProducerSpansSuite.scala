@@ -88,7 +88,7 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
           testkit.finishedSpans
             .flatMap { finished =>
               IO {
-                assertExpected(
+                assertSpans(
                   finished,
                   if (mode == BatchSpanMode.PerRecordSpans)
                     TraceForestExpectation.unordered(createSpan, createSpan)
@@ -108,7 +108,7 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
         isCompleted <- completed.get
         _ <- IO {
           assert(!isCompleted)
-          assertExpected(
+          assertSpans(
             before,
             if (mode == BatchSpanMode.PerRecordSpans)
               TraceForestExpectation.unordered(createSpan, createSpan)
@@ -119,7 +119,7 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
         after <- testkit.finishedSpans
       } yield {
         val creates = after.filter(_.getName == "create orders")
-        assertExpected(
+        assertSpans(
           after,
           if (mode == BatchSpanMode.PerRecordSpans)
             TraceForestExpectation.unordered(
@@ -170,7 +170,7 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
             KafkaExperimentalAttributes.KafkaOffset(42L)
           )
         )
-        assertExpected(finished, TraceForestExpectation.unordered(expected, expected))
+        assertSpans(finished, TraceForestExpectation.unordered(expected, expected))
       }
     }
   }
@@ -213,7 +213,7 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
           )
           .flatten
         finished <- testkit.finishedSpans
-      } yield assertExpected(
+      } yield assertSpans(
         finished,
         TraceForestExpectation.unordered(
           root(
@@ -306,7 +306,7 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
           }
           .flatten
         finished <- testkit.finishedSpans
-      } yield assertExpected(finished, TraceForestExpectation.unordered(root(SpanExpectation.internal("app"))))
+      } yield assertSpans(finished, TraceForestExpectation.unordered(root(SpanExpectation.internal("app"))))
     }
   }
 
@@ -341,7 +341,7 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
             )
         }
         before <- testkit.finishedSpans
-        _ <- IO(assertExpected(before, TraceForestExpectation.empty))
+        _ <- IO(assertSpans(before, TraceForestExpectation.empty))
         first <- await
         second <- await
         count <- calls.get
@@ -351,7 +351,7 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
         assertEquals(second.head.get._2.offset(), 2L)
         assertEquals(count, 2)
         assertEquals(finalizations.get(), 1)
-        assertExpected(
+        assertSpans(
           finished,
           TraceForestExpectation.unordered(
             root(
@@ -426,7 +426,7 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
         else assertEquals(outcome, Outcome.Errored[IO, Throwable, ProducerResult[String, String]](failure))
         assertEquals(successfulResult, result)
         assertEquals(count, 2)
-        assertExpected(
+        assertSpans(
           finished,
           TraceForestExpectation.unordered(
             root(
@@ -485,7 +485,7 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
         finished <- testkit.finishedSpans
       } yield {
         assertEquals(result, Left(failure))
-        assertExpected(
+        assertSpans(
           finished,
           TraceForestExpectation.unordered(
             createSpan,
@@ -520,7 +520,7 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
         _ <- started.get
         _ <- fiber.cancel
         finished <- testkit.finishedSpans
-      } yield assertExpected(
+      } yield assertSpans(
         finished,
         TraceForestExpectation.unordered(
           createSpan,
@@ -548,7 +548,7 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
         count <- calls.get
       } yield {
         assertEquals(count, 0)
-        assertExpected(finished, TraceForestExpectation.empty)
+        assertSpans(finished, TraceForestExpectation.empty)
       }
     }
   }

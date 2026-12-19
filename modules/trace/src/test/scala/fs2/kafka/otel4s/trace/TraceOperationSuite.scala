@@ -65,7 +65,7 @@ final class TraceOperationSuite extends KafkaTracingTestSupport {
         spans <- kit.finishedSpans
       } yield {
         assertEquals(result, Left(failure))
-        assertExpected(
+        assertSpans(
           spans,
           TraceForestExpectation.unordered(
             root(SpanExpectation.internal("operation").status(StatusExpectation.unset).eventCount(0))
@@ -109,7 +109,7 @@ final class TraceOperationSuite extends KafkaTracingTestSupport {
         spans <- kit.finishedSpans
       } yield {
         assertEquals(result, Left(failure))
-        assertExpected(
+        assertSpans(
           spans,
           TraceForestExpectation.unordered(
             root(
@@ -168,7 +168,7 @@ final class TraceOperationSuite extends KafkaTracingTestSupport {
         } yield {
           assertEquals(result, Left(error))
           assertEquals(renders.get(), 0)
-          assertExpected(spans, TraceForestExpectation.empty)
+          assertSpans(spans, TraceForestExpectation.empty)
         }
       }
   }

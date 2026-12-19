@@ -58,6 +58,7 @@ lazy val munitDependencies = Def.settings(
 
 lazy val root = tlCrossRootProject.aggregate(
   core,
+  metrics,
   trace,
   site,
 )
@@ -70,6 +71,7 @@ lazy val core = project
     libraryDependencies ++= Seq(
       "org.typelevel" %% "cats-effect-kernel" % Versions.catsEffect,
       "org.typelevel" %% "fs2-kafka" % Versions.fs2kafka,
+      "org.typelevel" %% "otel4s-oteljava-testkit" % Versions.otel4s % Test,
     ),
   )
 
@@ -93,6 +95,19 @@ lazy val trace = project
     )
   )
   .dependsOn(core % "compile->compile;test->test")
+
+lazy val metrics = project
+  .in(file("modules/metrics"))
+  .settings(munitDependencies)
+  .settings(
+    name := "fs2-kafka-otel4s-metrics",
+    libraryDependencies ++= Seq(
+      "org.typelevel" %% "otel4s-core-metrics" % Versions.otel4s,
+      "org.typelevel" %% "otel4s-oteljava-testkit" % Versions.otel4s % Test,
+      "org.typelevel" %% "otel4s-semconv-metrics-experimental" % Versions.otel4s % Test,
+    ),
+  )
+  .dependsOn(core % "compile->compile;test->test", trace % "test->compile")
 
 lazy val site = project
   .in(file("modules/site"))

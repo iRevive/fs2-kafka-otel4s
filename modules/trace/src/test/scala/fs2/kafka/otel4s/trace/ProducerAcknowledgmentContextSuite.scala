@@ -175,7 +175,7 @@ final class ProducerAcknowledgmentContextSuite extends KafkaTracingTestSupport {
               )
             else observations
           val result = if (completion == "failure") s"result-failure: ${failure.getMessage}" else s"result-$completion"
-          assertExpected(
+          assertSpans(
             spans,
             TraceForestExpectation.unordered(
               root(SpanExpectation.internal("submission").status(StatusExpectation.unset), submissionChildren *),
@@ -223,7 +223,7 @@ final class ProducerAcknowledgmentContextSuite extends KafkaTracingTestSupport {
           }
         }
         finished <- testkit.finishedSpans
-      } yield assertExpected(
+      } yield assertSpans(
         finished,
         TraceForestExpectation.unordered(
           root(
@@ -288,7 +288,7 @@ final class ProducerAcknowledgmentContextSuite extends KafkaTracingTestSupport {
           observation("acknowledged", "caller"),
           observation("caller-after", "caller")
         )
-        assertExpected(spans, TraceForestExpectation.unordered(submission, caller, submission, caller))
+        assertSpans(spans, TraceForestExpectation.unordered(submission, caller, submission, caller))
       }
     }
   }

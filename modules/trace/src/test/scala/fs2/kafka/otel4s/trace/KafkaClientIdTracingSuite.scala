@@ -53,7 +53,7 @@ final class KafkaClientIdTracingSuite extends KafkaTracingTestSupport {
         _ <- IO {
           assertEquals(producerCalls, 1)
           assertEquals(consumerCalls, 1)
-          assertExpected(
+          assertSpans(
             spans,
             TraceForestExpectation.unordered(
               root(

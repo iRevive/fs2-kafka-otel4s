@@ -59,7 +59,7 @@ final class KafkaTracingErrorSuite extends KafkaTracingTestSupport {
           spans <- testkit.finishedSpans
           _ <- IO {
             assert(result.isLeft)
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -95,7 +95,7 @@ final class KafkaTracingErrorSuite extends KafkaTracingTestSupport {
           spans <- testkit.finishedSpans
           _ <- IO {
             assert(result.isLeft)
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -144,7 +144,7 @@ final class KafkaTracingErrorSuite extends KafkaTracingTestSupport {
                 fail(s"expected canceled outcome, got: $other")
             }
             assertEquals(completions, 0)
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -195,7 +195,7 @@ final class KafkaTracingErrorSuite extends KafkaTracingTestSupport {
             assertEquals(produced, Chunk.empty)
             assertEquals(startedNames.sorted, List("create topic-a", "create topic-b"))
             assertEquals(endedNames.sorted, startedNames.sorted)
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -283,7 +283,7 @@ final class KafkaTracingErrorSuite extends KafkaTracingTestSupport {
           assert(outcome.isCanceled)
           assertEquals(started.sorted, List("create topic-a", "create topic-b"))
           assertEquals(ended.sorted, started.sorted)
-          assertExpected(
+          assertSpans(
             finished,
             TraceForestExpectation.unordered(
               root(SpanExpectation.producer("create topic-a").status(StatusExpectation.unset)),
