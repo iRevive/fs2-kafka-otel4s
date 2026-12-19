@@ -117,7 +117,7 @@ final class ProcessSpanRelationshipSuite extends KafkaTracingTestSupport {
         val expected = ambientContext.fold(TraceForestExpectation.unordered(process)) { context =>
           TraceForestExpectation.unordered(process, root(SpanExpectation.internal("ambient").spanContextExact(context)))
         }
-        assertExpected(finished, expected)
+        assertSpans(finished, expected)
       }
     }
   }
@@ -139,7 +139,7 @@ final class ProcessSpanRelationshipSuite extends KafkaTracingTestSupport {
         }
         finished <- testkit.finishedSpans
       } yield {
-        assertExpected(
+        assertSpans(
           finished,
           TraceForestExpectation.unordered(
             root(SpanExpectation.internal("ambient")),
@@ -165,7 +165,7 @@ final class ProcessSpanRelationshipSuite extends KafkaTracingTestSupport {
         finished <- testkit.finishedSpans
       } yield {
         val links = LinkSetExpectation.exactly(messageLink("orders"), messageLink("orders"))
-        assertExpected(
+        assertSpans(
           finished,
           TraceForestExpectation.unordered(
             root(SpanExpectation.internal("ambient")),
@@ -193,7 +193,7 @@ final class ProcessSpanRelationshipSuite extends KafkaTracingTestSupport {
           .traceIdHex(ambientContext.traceIdHex)
           .spanIdHex(ambientContext.spanIdHex)
           .remote(true)
-        assertExpected(
+        assertSpans(
           finished,
           TraceForestExpectation.unordered(
             root(
@@ -235,7 +235,7 @@ final class ProcessSpanRelationshipSuite extends KafkaTracingTestSupport {
         }
         finished <- testkit.finishedSpans
       } yield {
-        assertExpected(
+        assertSpans(
           finished,
           TraceForestExpectation.unordered(
             root(
@@ -282,7 +282,7 @@ final class ProcessSpanRelationshipSuite extends KafkaTracingTestSupport {
         _ <- spans.processBatch(Chunk.singleton(payments))(IO.unit)
         finished <- testkit.finishedSpans
       } yield {
-        assertExpected(
+        assertSpans(
           finished,
           TraceForestExpectation.ordered(
             TraceExpectation.leaf(parentedProcess("orders").links(LinkSetExpectation.exactly(messageLink("orders")))),

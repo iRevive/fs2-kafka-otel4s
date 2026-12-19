@@ -58,14 +58,14 @@ final class KafkaTransactionalTracingSuite extends KafkaTracingTestSupport {
             assertEquals(completionsAfterOuter, 0)
             assertEquals(spansAfterOuter, Nil)
             assertEquals(completionsAfterCompleted, 1)
-            assertExpected(
+            assertSpans(
               spansAfterCompleted,
               TraceForestExpectation.unordered(
                 root(SpanExpectation.producer("send topic-b").scopeName("fs2.kafka"))
               )
             )
             assertEquals(completionsAfterLeakedAwait, 2)
-            assertExpected(
+            assertSpans(
               spansAfterLeakedAwait,
               TraceForestExpectation.unordered(
                 root(SpanExpectation.producer("send topic-a").scopeName("fs2.kafka")),
@@ -98,7 +98,7 @@ final class KafkaTransactionalTracingSuite extends KafkaTracingTestSupport {
             assertEquals(completionCount, 1)
             assertEquals(txCount, 1)
             assertEquals(offsetsSent, Vector.empty)
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -154,7 +154,7 @@ final class KafkaTransactionalTracingSuite extends KafkaTracingTestSupport {
             assertEquals(offsetsSentValue.size, 1)
             assertEquals(offsetsSentValue.head._1, Map(topicPartition -> offsetMetadata))
             assertEquals(offsetsSentValue.head._2, groupMetadata)
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -234,7 +234,7 @@ final class KafkaTransactionalTracingSuite extends KafkaTracingTestSupport {
             assertEquals(entered, 2)
             assertEquals(completionsCount, 2)
             assertEquals(offsetsSentCount, 2)
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(SpanExpectation.producer("send topic-a").scopeName("fs2.kafka")),
