@@ -103,6 +103,10 @@ consumer group. Topic and partition stay associated, including in multi-topic
 batches. Message keys, offsets, outcomes, elapsed time, and measurement values are
 not exposed to this policy.
 
+`MetricDestination` exposes `topic` and `partition` through a sealed interface.
+Construct values with `MetricDestination(topic, partition)`; equal coordinates
+compare equal and can be used in sets.
+
 | Measurement kind | Hook boundary and metadata |
 | --- | --- |
 | `SendDuration` | First terminal logical send completion; acknowledgment coordinates when available on success, input coordinates on failure/cancellation |
@@ -175,3 +179,16 @@ exist; it does not install an internal background await or infer physical comple
 Use the [`KafkaTelemetry` facade](../getting-started/telemetry.md) to compose
 tracing and metrics through one operation lifecycle. Its metric configuration uses
 the same per-measurement policy as the standalone factory.
+
+## Experimental convention changes
+
+Names and attribute types are pinned to the semantic-convention version represented
+by the configured otel4s dependency. `MessagingMetricSpecSuite` checks emitted
+metrics against its generated experimental specifications, including required and
+allowed attribute keys. Tracing suites also use generated experimental attribute
+expectations. Independent literal-name expectations pin the observable output.
+
+When upgrading otel4s, review failures for renamed keys, changed types,
+requirements, units, and histogram boundaries. These checks do not monitor newer
+upstream specifications before a dependency update. Naming changes can affect
+existing dashboards and alerts, so document them in the release notes.

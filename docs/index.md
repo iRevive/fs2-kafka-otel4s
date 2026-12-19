@@ -1,6 +1,6 @@
 # fs2-kafka-otel4s
 
-OpenTelemetry tracing for [fs2-kafka](https://github.com/typelevel/fs2-kafka), using [otel4s](https://github.com/typelevel/otel4s).
+OpenTelemetry tracing and metrics for [fs2-kafka](https://github.com/typelevel/fs2-kafka), using [otel4s](https://github.com/typelevel/otel4s).
 
 ## Quick start
 
@@ -55,3 +55,5 @@ For a send example, see [Producers](getting-started/producers.md).
 - [Configuration](getting-started/configuration.md): control spans, attributes, message keys, and tracer reuse.
 - [Low-level API](reference/low-level-api.md): trace operations in your own Kafka loop.
 - [Producer instrumentation](reference/producer-instrumentation.md): inspect the detailed span and propagation rules.
+- [Metrics](getting-started/metrics.md): independent messaging measurements and per-measurement configuration.
+- [Combined telemetry](getting-started/telemetry.md): tracing and metrics with one operation owner.

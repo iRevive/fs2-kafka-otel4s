@@ -275,6 +275,8 @@ Empty regular and transactional produce operations delegate directly to the unde
 
 `KafkaTracer.producerSpans(ProducerMetadata.Provider.constant(metadata))` creates a handle without a Kafka client.
 The producer adapter exposes its handle through `.spans`. Both use the same implementation and tracing rules.
+On a combined `InstrumentedKafkaProducer`, `.spans` also emits tracing only.
+Use `KafkaTelemetry.producerTelemetry(metadata)` for caller-owned sends requiring both signals.
 
 Call `spans.produce(records)(send)`. The callback must publish the prepared records it receives
 and return the two-stage fs2-kafka effect.

@@ -120,3 +120,25 @@ You handle transactions.
 - `Provider.constant` to store metadata without retaining a client.
 
 See [Configuration](../getting-started/configuration.md#resource-binding-and-tracer-reuse) for resource binding, tracer reuse, and metadata-provider lifetimes.
+
+## Metrics and combined operations
+
+The standalone `KafkaMetrics` factory exposes `consumerMetrics(groupId)` and
+`producerMetrics` for caller-owned effects. `KafkaTelemetry` exposes
+`consumerTelemetry(metadata)` and `producerTelemetry(metadata)` to compose both
+signals through one lifecycle. Its `consumerSpans` / `producerSpans` methods select
+tracing only, and `consumerMetrics` / `producerMetrics` select metrics only.
+
+Use a single handle for each operation. In particular, `.spans` on an
+`InstrumentedKafkaProducer` remains tracing only; the producer's normal `produce`
+method observes both enabled signals. Nesting a low-level handle around an already
+instrumented operation would duplicate observations.
+
+Combined and metrics consumer `process` primitives do not count delivery or commit
+offsets. Their `receive` primitives mark an explicit delivery boundary; managed
+consumer methods already mark that boundary. Batched commit pipes observe each
+original committer's commit call without counting deliveries or processing.
+
+See the [metrics guide](../getting-started/metrics.md) and
+[combined telemetry guide](../getting-started/telemetry.md) for compiled examples,
+configuration, signal selection, and producer submission/acknowledgment behavior.
