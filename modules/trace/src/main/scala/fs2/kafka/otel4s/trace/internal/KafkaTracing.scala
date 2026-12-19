@@ -18,6 +18,7 @@ package fs2.kafka.otel4s.trace.internal
 
 import cats.effect.Temporal
 import cats.syntax.functor._
+import fs2.kafka.otel4s.BuildInfo
 import fs2.kafka.otel4s.trace._
 import org.typelevel.otel4s.context.ContextManager
 import org.typelevel.otel4s.trace.{Tracer, TracerProvider}

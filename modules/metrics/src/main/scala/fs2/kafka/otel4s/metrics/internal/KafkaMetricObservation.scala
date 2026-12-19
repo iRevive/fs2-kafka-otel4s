@@ -19,7 +19,7 @@ package fs2.kafka.otel4s.metrics.internal
 import cats.Applicative
 import cats.effect.Temporal
 import org.typelevel.otel4s.metrics.MeterProvider
-import fs2.kafka.otel4s.metrics.BuildInfo
+import fs2.kafka.otel4s.BuildInfo
 import cats.syntax.all._
 import fs2.kafka.otel4s.internal._
 import fs2.kafka.otel4s.metrics.{KafkaMetrics, Measurement, MetricContext, MetricDestination}
