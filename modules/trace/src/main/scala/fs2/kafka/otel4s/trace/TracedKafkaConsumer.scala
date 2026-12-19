@@ -17,13 +17,13 @@
 package fs2.kafka.otel4s.trace
 
 import cats.Parallel
-import cats.effect.Concurrent
+import cats.effect.{Concurrent, Temporal}
 import cats.effect.kernel.instances.spawn
 import cats.syntax.all._
 import fs2.{Chunk, Stream}
 import fs2.kafka.consumer.KafkaConsumeChunk.CommitNow
 import fs2.kafka.{CommittableConsumerRecord, CommittableOffsetBatch, ConsumerRecord, KafkaConsumer}
-import org.typelevel.otel4s.trace.Tracer
+import fs2.kafka.otel4s.trace.internal.KafkaTracing
 
 /** A consumer-bound tracing handle for `fs2-kafka`.
   *
@@ -217,15 +217,15 @@ object TracedKafkaConsumer {
   ): TracedKafkaConsumer[F, K, V] =
     new Noop[F, K, V](underlying)
 
-  final private[otel4s] class Impl[F[_]: Concurrent: Tracer, K: KafkaMessageKey, V](
+  final private[otel4s] class Impl[F[_]: Temporal, K: KafkaMessageKey, V](
       override val underlying: KafkaConsumer[F, K, V],
-      config: KafkaTracer.Config
+      tracing: KafkaTracing[F]
   ) extends TracedKafkaConsumer[F, K, V] {
 
     private implicit val parallel: Parallel[F] = spawn.parallelForGenSpawn[F, Throwable]
 
     private val spanCore =
-      ConsumerSpans[F](ConsumerMetadata.Provider.fromConsumer(underlying), config)
+      ConsumerSpans[F](ConsumerMetadata.Provider.fromConsumer(underlying), tracing.consumer)
 
     override val spans: ConsumerSpans[F] = spanCore
 

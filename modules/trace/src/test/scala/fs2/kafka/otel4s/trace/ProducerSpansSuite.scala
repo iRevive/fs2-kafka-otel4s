@@ -16,7 +16,7 @@
 
 package fs2.kafka.otel4s.trace
 
-import cats.effect.{Deferred, IO, Outcome, Ref}
+import cats.effect.{Deferred, IO, Outcome, Ref, Resource}
 import fs2.Chunk
 import fs2.kafka._
 import org.apache.kafka.clients.producer.RecordMetadata
@@ -66,76 +66,82 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
   private def provider = ProducerMetadata.Provider.constant[IO](ProducerMetadata(Some("explicit-client")))
   private val records = ProducerRecords.one(ProducerRecord("orders", "key", "value"))
 
-  for (mode <- List(BatchSpanMode.PerRecordSpans, BatchSpanMode.SharedSendSpan)) {
-    test(s"client-free $mode sends prepared records and preserves two-stage completion") {
-      KafkaTracerTestkit.create().use { testkit =>
-        implicit val tp: TracerProvider[IO] = testkit.tracerProvider
-        implicit val contextManager: ContextManager[IO] = testkit.contextManager
-        for {
-          tracer <- KafkaTracer.create[IO](KafkaTracer.Config.default.withBatchSpanMode(mode))
-          completed <- Ref[IO].of(false)
-          spans = tracer.producerSpans(provider)
-          await <- spans.produce(records ++ records) { prepared =>
-            testkit.finishedSpans
-              .flatMap { finished =>
-                IO {
-                  assertExpected(
-                    finished,
-                    if (mode == BatchSpanMode.PerRecordSpans)
-                      TraceForestExpectation.unordered(createSpan, createSpan)
-                    else TraceForestExpectation.empty
-                  )
-                  assertEquals(prepared.size, 2)
-                  assert(prepared.forall(_.headers.exists("traceparent")))
-                }
-              }
-              .as(
-                completed
-                  .set(true)
-                  .as(Chunk.empty[(ProducerRecord[String, String], RecordMetadata)])
-              )
-          }
-          before <- testkit.finishedSpans
-          isCompleted <- completed.get
-          _ <- IO {
-            assert(!isCompleted)
-            assertExpected(
-              before,
-              if (mode == BatchSpanMode.PerRecordSpans)
-                TraceForestExpectation.unordered(createSpan, createSpan)
-              else TraceForestExpectation.empty
-            )
-          }
-          _ <- await
-          after <- testkit.finishedSpans
-        } yield {
-          val creates = after.filter(_.getName == "create orders")
-          assertExpected(
-            after,
-            if (mode == BatchSpanMode.PerRecordSpans)
-              TraceForestExpectation.unordered(
-                createSpan,
-                createSpan,
-                root(
-                  SpanExpectation
-                    .client("send orders")
-                    .links(
-                      LinkSetExpectation.predicate("must link to both distinct create spans") { links =>
-                        creates.map(_.getSpanId).distinct.size == 2 &&
-                        links.map(_.getSpanContext).toSet == creates.map(_.getSpanContext).toSet
-                      }
-                    )
-                    .where("create spans must end before submission") { send =>
-                      creates.forall(_.getEndEpochNanos <= send.getStartEpochNanos)
-                    }
-                    .attributesSubset(
-                      MessagingExperimentalAttributes.MessagingClientId("explicit-client")
-                    )
+  test("per-record create spans prepare records and preserve two-stage completion") {
+    preparedRecords(BatchSpanMode.PerRecordSpans)
+  }
+
+  test("shared send span prepares records and preserves two-stage completion") {
+    preparedRecords(BatchSpanMode.SharedSendSpan)
+  }
+
+  private def preparedRecords(mode: BatchSpanMode): IO[Unit] = {
+    KafkaTracerTestkit.create().use { testkit =>
+      implicit val tp: TracerProvider[IO] = testkit.tracerProvider
+      implicit val contextManager: ContextManager[IO] = testkit.contextManager
+      for {
+        tracer <- KafkaTracer.create[IO](KafkaTracer.Config.default.withBatchSpanMode(mode))
+        completed <- Ref[IO].of(false)
+        spans = tracer.producerSpans(provider)
+        await <- spans.produce(records ++ records) { prepared =>
+          testkit.finishedSpans
+            .flatMap { finished =>
+              IO {
+                assertExpected(
+                  finished,
+                  if (mode == BatchSpanMode.PerRecordSpans)
+                    TraceForestExpectation.unordered(createSpan, createSpan)
+                  else TraceForestExpectation.empty
                 )
-              )
-            else TraceForestExpectation.unordered(root(sendSpan))
+                assertEquals(prepared.size, 2)
+                assert(prepared.forall(_.headers.exists("traceparent")))
+              }
+            }
+            .as(
+              completed
+                .set(true)
+                .as(Chunk.empty[(ProducerRecord[String, String], RecordMetadata)])
+            )
+        }
+        before <- testkit.finishedSpans
+        isCompleted <- completed.get
+        _ <- IO {
+          assert(!isCompleted)
+          assertExpected(
+            before,
+            if (mode == BatchSpanMode.PerRecordSpans)
+              TraceForestExpectation.unordered(createSpan, createSpan)
+            else TraceForestExpectation.empty
           )
         }
+        _ <- await
+        after <- testkit.finishedSpans
+      } yield {
+        val creates = after.filter(_.getName == "create orders")
+        assertExpected(
+          after,
+          if (mode == BatchSpanMode.PerRecordSpans)
+            TraceForestExpectation.unordered(
+              createSpan,
+              createSpan,
+              root(
+                SpanExpectation
+                  .client("send orders")
+                  .links(
+                    LinkSetExpectation.predicate("must link to both distinct create spans") { links =>
+                      creates.map(_.getSpanId).distinct.size == 2 &&
+                      links.map(_.getSpanContext).toSet == creates.map(_.getSpanContext).toSet
+                    }
+                  )
+                  .where("create spans must end before submission") { send =>
+                    creates.forall(_.getEndEpochNanos <= send.getStartEpochNanos)
+                  }
+                  .attributesSubset(
+                    MessagingExperimentalAttributes.MessagingClientId("explicit-client")
+                  )
+              )
+            )
+          else TraceForestExpectation.unordered(root(sendSpan))
+        )
       }
     }
   }
@@ -167,49 +173,67 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
     }
   }
 
-  for {
-    partition <- List(RecordMetadata.UNKNOWN_PARTITION, 0)
-    offset <- List(-1L, 0L, 42L)
-    count <- List(1, 2)
-  } {
-    test(s"result enrichment with partition=$partition offset=$offset count=$count") {
-      KafkaTracerTestkit.create().use { testkit =>
-        implicit val tp: TracerProvider[IO] = testkit.tracerProvider
-        implicit val contextManager: ContextManager[IO] = testkit.contextManager
-        val metadata = new RecordMetadata(new TopicPartition("orders", partition), offset, 0, -1L, 0, 0)
-        for {
-          tracer <- KafkaTracer.create[IO](KafkaTracer.Config.default.withBatchSpanMode(BatchSpanMode.SharedSendSpan))
-          _ <- tracer
-            .producerSpans(provider)
-            .produce(Chunk.from(List.fill(count)(ProducerRecord("orders", "key", "value"))))(
-              StubKafkaProducer.withResultMetadata[String, String](metadata).produce
-            )
-            .flatten
-          finished <- testkit.finishedSpans
-        } yield assertExpected(
-          finished,
-          TraceForestExpectation.unordered(
-            root(
-              SpanExpectation
-                .producer("send orders")
-                .scopeName("fs2.kafka")
-                .attributes(
-                  AttributesExpectation.where("only available single-record result metadata must be included") {
-                    attributes =>
-                      attributes.get(MessagingExperimentalAttributes.MessagingDestinationPartitionId) ==
-                        Option.when(count == 1 && partition >= 0)(
-                          MessagingExperimentalAttributes.MessagingDestinationPartitionId(partition.toString)
-                        ) &&
-                        attributes.get(KafkaExperimentalAttributes.KafkaOffset) ==
-                        Option.when(count == 1 && offset >= 0)(
-                          KafkaExperimentalAttributes.KafkaOffset(offset)
-                        )
-                  }
-                )
-            )
+  test("unknown partition and offset are omitted") {
+    resultEnrichment(RecordMetadata.UNKNOWN_PARTITION, -1L, 1)
+  }
+
+  test("known offset is retained when partition is unknown") {
+    resultEnrichment(RecordMetadata.UNKNOWN_PARTITION, 42L, 1)
+  }
+
+  test("known partition is retained when offset is unknown") {
+    resultEnrichment(0, -1L, 1)
+  }
+
+  test("zero partition and offset are retained") {
+    resultEnrichment(0, 0L, 1)
+  }
+
+  test("known partition and positive offset are retained") {
+    resultEnrichment(0, 42L, 1)
+  }
+
+  test("batch send omits individual result metadata") {
+    resultEnrichment(0, 42L, 2)
+  }
+
+  private def resultEnrichment(partition: Int, offset: Long, count: Int): IO[Unit] = {
+    KafkaTracerTestkit.create().use { testkit =>
+      implicit val tp: TracerProvider[IO] = testkit.tracerProvider
+      implicit val contextManager: ContextManager[IO] = testkit.contextManager
+      val metadata = new RecordMetadata(new TopicPartition("orders", partition), offset, 0, -1L, 0, 0)
+      for {
+        tracer <- KafkaTracer.create[IO](KafkaTracer.Config.default.withBatchSpanMode(BatchSpanMode.SharedSendSpan))
+        _ <- tracer
+          .producerSpans(provider)
+          .produce(Chunk.from(List.fill(count)(ProducerRecord("orders", "key", "value"))))(
+            StubKafkaProducer.withResultMetadata[String, String](metadata).produce
+          )
+          .flatten
+        finished <- testkit.finishedSpans
+      } yield assertExpected(
+        finished,
+        TraceForestExpectation.unordered(
+          root(
+            SpanExpectation
+              .producer("send orders")
+              .scopeName("fs2.kafka")
+              .attributes(
+                AttributesExpectation.where("only available single-record result metadata must be included") {
+                  attributes =>
+                    attributes.get(MessagingExperimentalAttributes.MessagingDestinationPartitionId) ==
+                      Option.when(count == 1 && partition >= 0)(
+                        MessagingExperimentalAttributes.MessagingDestinationPartitionId(partition.toString)
+                      ) &&
+                      attributes.get(KafkaExperimentalAttributes.KafkaOffset) ==
+                      Option.when(count == 1 && offset >= 0)(
+                        KafkaExperimentalAttributes.KafkaOffset(offset)
+                      )
+                }
+              )
           )
         )
-      }
+      )
     }
   }
 
@@ -289,7 +313,7 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
       implicit val tp: TracerProvider[IO] = testkit.tracerProvider
       implicit val contextManager: ContextManager[IO] = testkit.contextManager
       val finalizations = new AtomicInteger(0)
-      val strategy = SpanFinalizer.Strategy.onSuccess {
+      val strategy: SpanFinalizer.Strategy = { case Resource.ExitCase.Succeeded =>
         finalizations.incrementAndGet()
         SpanFinalizer.addAttribute(Attribute("test.finalized", true))
       }
@@ -314,6 +338,8 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
               }
             )
         }
+        before <- testkit.finishedSpans
+        _ <- IO(assertExpected(before, TraceForestExpectation.empty))
         first <- await
         second <- await
         count <- calls.get
@@ -342,121 +368,122 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
     }
   }
 
-  for (cancelFirst <- List(false, true)) {
-    test(
-      s"a later successful acknowledgment cannot overwrite the first ${if (cancelFirst) "cancellation" else "failure"}"
-    ) {
-      KafkaTracerTestkit.create().use { testkit =>
-        implicit val tp: TracerProvider[IO] = testkit.tracerProvider
-        implicit val contextManager: ContextManager[IO] = testkit.contextManager
-        val failure = new RuntimeException("first acknowledgment failed")
-        val result: ProducerResult[String, String] =
-          Chunk.singleton(records.head.get -> new RecordMetadata(new TopicPartition("orders", 0), 42L, 0, -1L, 0, 0))
-        for {
-          tracer <- KafkaTracer.create[IO](KafkaTracer.Config.default)
-          calls <- Ref.of[IO, Int](0)
-          firstStarted <- Deferred[IO, Unit]
-          secondStarted <- Deferred[IO, Unit]
-          finishFirst <- Deferred[IO, Unit]
-          finishSecond <- Deferred[IO, Unit]
-          await <- tracer.producerSpans(provider).produce(records) { _ =>
-            IO.pure(calls.updateAndGet(_ + 1).flatMap {
-              case 1 =>
-                firstStarted.complete(()) *> finishFirst.get *> IO.raiseError[ProducerResult[String, String]](failure)
-              case _ => secondStarted.complete(()) *> finishSecond.get.as(result)
-            })
-          }
-          first <- await.start
-          _ <- firstStarted.get
-          second <- await.start
-          _ <- secondStarted.get
-          _ <- if (cancelFirst) first.cancel else finishFirst.complete(()).void
-          outcome <- first.join
-          _ <- finishSecond.complete(())
-          secondResult <- second.joinWithNever
-          finished <- testkit.finishedSpans
-        } yield {
-          if (cancelFirst) assert(outcome.isCanceled)
-          else assertEquals(outcome, Outcome.Errored[IO, Throwable, ProducerResult[String, String]](failure))
-          assertEquals(secondResult, result)
-          assertExpected(
-            finished,
-            TraceForestExpectation.unordered(
-              root(
-                sendSpan
-                  .status(StatusExpectation.error.description(if (cancelFirst) "canceled" else failure.getMessage))
-                  .eventCount(if (cancelFirst) 0 else 1)
-                  .attributesSubset(
-                    ErrorAttributes.ErrorType(if (cancelFirst) "canceled" else "java.lang.RuntimeException")
-                  )
-                  .attributes(AttributesExpectation.where("a losing success must not add broker result metadata") {
-                    attributes =>
-                      attributes.get(KafkaExperimentalAttributes.KafkaOffset).isEmpty &&
-                      attributes.get(MessagingExperimentalAttributes.MessagingDestinationPartitionId).isEmpty
-                  })
-              )
+  test("a later success cannot overwrite failure when the failing await starts first") {
+    losingSuccess(cancelWinner = false, successStartedFirst = false)
+  }
+
+  test("a later success cannot overwrite failure when success starts first") {
+    losingSuccess(cancelWinner = false, successStartedFirst = true)
+  }
+
+  test("a later success cannot overwrite cancellation when the canceled await starts first") {
+    losingSuccess(cancelWinner = true, successStartedFirst = false)
+  }
+
+  test("a later success cannot overwrite cancellation when success starts first") {
+    losingSuccess(cancelWinner = true, successStartedFirst = true)
+  }
+
+  private def losingSuccess(cancelWinner: Boolean, successStartedFirst: Boolean): IO[Unit] = {
+    KafkaTracerTestkit.create().use { testkit =>
+      implicit val tp: TracerProvider[IO] = testkit.tracerProvider
+      implicit val contextManager: ContextManager[IO] = testkit.contextManager
+      val failure = new RuntimeException("first acknowledgment failed")
+      val result: ProducerResult[String, String] =
+        Chunk.singleton(records.head.get -> new RecordMetadata(new TopicPartition("orders", 0), 42L, 0, -1L, 0, 0))
+      for {
+        tracer <- KafkaTracer.create[IO](KafkaTracer.Config.default)
+        calls <- Ref.of[IO, Int](0)
+        failureStarted <- Deferred[IO, Unit]
+        successStarted <- Deferred[IO, Unit]
+        finishFailure <- Deferred[IO, Unit]
+        finishSuccess <- Deferred[IO, Unit]
+        await <- tracer.producerSpans(provider).produce(records) { _ =>
+          IO.pure(calls.updateAndGet(_ + 1).flatMap { call =>
+            if ((call == 1) == successStartedFirst)
+              successStarted.complete(()) *> finishSuccess.get.as(result)
+            else
+              failureStarted.complete(()) *> finishFailure.get *> IO
+                .raiseError[ProducerResult[String, String]](failure)
+          })
+        }
+        first <- await.start
+        _ <- if (successStartedFirst) successStarted.get else failureStarted.get
+        second <- await.start
+        _ <- if (successStartedFirst) failureStarted.get else successStarted.get
+        failed = if (successStartedFirst) second else first
+        successful = if (successStartedFirst) first else second
+        _ <- if (cancelWinner) failed.cancel else finishFailure.complete(()).void
+        outcome <- failed.join
+        _ <- finishSuccess.complete(())
+        successfulResult <- successful.joinWithNever
+        count <- calls.get
+        finished <- testkit.finishedSpans
+      } yield {
+        if (cancelWinner) assert(outcome.isCanceled)
+        else assertEquals(outcome, Outcome.Errored[IO, Throwable, ProducerResult[String, String]](failure))
+        assertEquals(successfulResult, result)
+        assertEquals(count, 2)
+        assertExpected(
+          finished,
+          TraceForestExpectation.unordered(
+            root(
+              sendSpan
+                .status(StatusExpectation.error.description(if (cancelWinner) "canceled" else failure.getMessage))
+                .eventCount(if (cancelWinner) 0 else 1)
+                .attributesExact(
+                  MessagingExperimentalAttributes.MessagingSystemName(
+                    MessagingExperimentalAttributes.MessagingSystemNameValue.Kafka
+                  ),
+                  MessagingExperimentalAttributes.MessagingOperationName("send"),
+                  MessagingExperimentalAttributes.MessagingOperationType("send"),
+                  MessagingExperimentalAttributes.MessagingDestinationName("orders"),
+                  MessagingExperimentalAttributes.MessagingClientId("explicit-client"),
+                  KafkaExperimentalAttributes.KafkaMessageKey("key"),
+                  ErrorAttributes.ErrorType(if (cancelWinner) "canceled" else "java.lang.RuntimeException")
+                )
             )
           )
-        }
+        )
       }
     }
   }
 
-  for (ackStage <- List(false, true)) {
-    test(s"failure finalizes once at acknowledgment stage = $ackStage") {
-      KafkaTracerTestkit.create().use { testkit =>
-        implicit val tp: TracerProvider[IO] = testkit.tracerProvider
-        implicit val contextManager: ContextManager[IO] = testkit.contextManager
-        val failure = new RuntimeException("send failed")
-        for {
-          tracer <- KafkaTracer.create[IO](KafkaTracer.Config.default)
-          result <- tracer
-            .producerSpans(provider)
-            .produce(records ++ records) { _ =>
-              if (ackStage) IO.pure(IO.raiseError[ProducerResult[String, String]](failure))
-              else IO.raiseError[IO[ProducerResult[String, String]]](failure)
-            }
-            .flatten
-            .attempt
-          finished <- testkit.finishedSpans
-        } yield {
-          assertEquals(result, Left(failure))
-          assertExpected(
-            finished,
-            TraceForestExpectation.unordered(
-              createSpan,
-              createSpan,
-              root(
-                SpanExpectation
-                  .client("send orders")
-                  .status(StatusExpectation.error)
-                  .attributesSubset(ErrorAttributes.ErrorType("java.lang.RuntimeException"))
-              )
-            )
-          )
-        }
-      }
-    }
+  test("submission failure finalizes the span once") {
+    stageFailure(ackStage = false)
+  }
 
-    test(s"cancellation finalizes once at acknowledgment stage = $ackStage") {
-      KafkaTracerTestkit.create().use { testkit =>
-        implicit val tp: TracerProvider[IO] = testkit.tracerProvider
-        implicit val contextManager: ContextManager[IO] = testkit.contextManager
-        for {
-          tracer <- KafkaTracer.create[IO](KafkaTracer.Config.default)
-          started <- Deferred[IO, Unit]
-          pending = started.complete(()) *> IO.never[ProducerResult[String, String]]
-          fiber <- tracer
-            .producerSpans(provider)
-            .produce(records ++ records) { _ =>
-              if (ackStage) IO.pure(pending) else pending.map(IO.pure(_))
-            }
-            .flatten
-            .start
-          _ <- started.get
-          _ <- fiber.cancel
-          finished <- testkit.finishedSpans
-        } yield assertExpected(
+  test("acknowledgment failure finalizes the span once") {
+    stageFailure(ackStage = true)
+  }
+
+  test("submission cancellation finalizes the span once") {
+    stageCancellation(ackStage = false)
+  }
+
+  test("acknowledgment cancellation finalizes the span once") {
+    stageCancellation(ackStage = true)
+  }
+
+  private def stageFailure(ackStage: Boolean): IO[Unit] = {
+    KafkaTracerTestkit.create().use { testkit =>
+      implicit val tp: TracerProvider[IO] = testkit.tracerProvider
+      implicit val contextManager: ContextManager[IO] = testkit.contextManager
+      val failure = new RuntimeException("send failed")
+      for {
+        tracer <- KafkaTracer.create[IO](KafkaTracer.Config.default)
+        result <- tracer
+          .producerSpans(provider)
+          .produce(records ++ records) { _ =>
+            if (ackStage) IO.pure(IO.raiseError[ProducerResult[String, String]](failure))
+            else IO.raiseError[IO[ProducerResult[String, String]]](failure)
+          }
+          .flatten
+          .attempt
+        finished <- testkit.finishedSpans
+      } yield {
+        assertEquals(result, Left(failure))
+        assertExpected(
           finished,
           TraceForestExpectation.unordered(
             createSpan,
@@ -465,11 +492,63 @@ final class ProducerSpansSuite extends KafkaTracingTestSupport {
               SpanExpectation
                 .client("send orders")
                 .status(StatusExpectation.error)
-                .attributesSubset(ErrorAttributes.ErrorType("canceled"))
+                .attributesSubset(ErrorAttributes.ErrorType("java.lang.RuntimeException"))
             )
           )
         )
       }
     }
   }
+
+  private def stageCancellation(ackStage: Boolean): IO[Unit] = {
+    KafkaTracerTestkit.create().use { testkit =>
+      implicit val tp: TracerProvider[IO] = testkit.tracerProvider
+      implicit val contextManager: ContextManager[IO] = testkit.contextManager
+      for {
+        tracer <- KafkaTracer.create[IO](KafkaTracer.Config.default)
+        started <- Deferred[IO, Unit]
+        pending = started.complete(()) *> IO.never[ProducerResult[String, String]]
+        fiber <- tracer
+          .producerSpans(provider)
+          .produce(records ++ records) { _ =>
+            if (ackStage) IO.pure(pending) else pending.map(IO.pure(_))
+          }
+          .flatten
+          .start
+        _ <- started.get
+        _ <- fiber.cancel
+        finished <- testkit.finishedSpans
+      } yield assertExpected(
+        finished,
+        TraceForestExpectation.unordered(
+          createSpan,
+          createSpan,
+          root(
+            SpanExpectation
+              .client("send orders")
+              .status(StatusExpectation.error)
+              .attributesSubset(ErrorAttributes.ErrorType("canceled"))
+          )
+        )
+      )
+    }
+  }
+
+  test("an abandoned acknowledgment leaves the send span unfinished and does not evaluate the effect") {
+    KafkaTracerTestkit.create().use { testkit =>
+      implicit val tp: TracerProvider[IO] = testkit.tracerProvider
+      implicit val contextManager: ContextManager[IO] = testkit.contextManager
+      for {
+        tracer <- KafkaTracer.create[IO](KafkaTracer.Config.default)
+        calls <- Ref.of[IO, Int](0)
+        _ <- tracer.producerSpans(provider).produce(records)(_ => IO.pure(calls.update(_ + 1).as(Chunk.empty)))
+        finished <- testkit.finishedSpans
+        count <- calls.get
+      } yield {
+        assertEquals(count, 0)
+        assertExpected(finished, TraceForestExpectation.empty)
+      }
+    }
+  }
+
 }

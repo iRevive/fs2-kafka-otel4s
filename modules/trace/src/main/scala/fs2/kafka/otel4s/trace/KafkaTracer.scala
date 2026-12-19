@@ -16,13 +16,15 @@
 
 package fs2.kafka.otel4s.trace
 
-import cats.effect.{Concurrent, Resource}
+import cats.effect.{Concurrent, Resource, Temporal}
 import cats.syntax.functor._
 import cats.syntax.semigroup._
 import fs2.kafka.{KafkaConsumer, KafkaProducer}
 import org.typelevel.otel4s.semconv.attributes.{ErrorAttributes, ServerAttributes}
 import org.typelevel.otel4s.context.ContextManager
-import org.typelevel.otel4s.trace.{SpanFinalizer, StatusCode, Tracer, TracerProvider}
+import org.typelevel.otel4s.trace.{SpanFinalizer, StatusCode, TracerProvider}
+import fs2.kafka.otel4s.trace.internal.KafkaTracing
+import fs2.kafka.otel4s.internal.OperationOutcome
 import org.typelevel.otel4s.{Attribute, Attributes}
 
 /** A [[KafkaTracer]] is created from an otel4s [[org.typelevel.otel4s.trace.TracerProvider]] using an instrumentation
@@ -229,7 +231,7 @@ object KafkaTracer {
 
       val spanFinalizationStrategy: SpanFinalizer.Strategy = {
         case Resource.ExitCase.Errored(e) =>
-          val errorType = Option(e.getClass.getCanonicalName).getOrElse(e.getClass.getName)
+          val errorType = OperationOutcome.failureType(e)
 
           val setStatus = Option(e.getMessage)
             .map(message => SpanFinalizer.setStatus(StatusCode.Error, message))
@@ -240,7 +242,7 @@ object KafkaTracer {
             setStatus
 
         case Resource.ExitCase.Canceled =>
-          SpanFinalizer.addAttribute(ErrorAttributes.ErrorType("canceled")) |+|
+          SpanFinalizer.addAttribute(ErrorAttributes.ErrorType(OperationOutcome.canceledErrorType)) |+|
             SpanFinalizer.setStatus(StatusCode.Error, "canceled")
       }
 
@@ -259,7 +261,7 @@ object KafkaTracer {
         */
       def attributes: Attributes
 
-      /** Finalization strategy applied when building the span.
+      /** Updates selected when the span completes. The library owns span end and its timestamp.
         */
       def finalizationStrategy: SpanFinalizer.Strategy
 
@@ -456,16 +458,12 @@ object KafkaTracer {
     * with the context captured before sending, including the send span, baggage, and custom values, even in another
     * fiber. The caller's context is restored after success, failure, or cancellation.
     */
-  def create[F[_]: Concurrent: TracerProvider: ContextManager](
+  def create[F[_]: Temporal: TracerProvider: ContextManager](
       config: Config
   ): F[KafkaTracer[F]] =
-    TracerProvider[F]
-      .tracer(config.tracerName)
-      .withVersion(BuildInfo.version)
-      .get
-      .map { implicit tracer =>
-        new Impl[F](config)
-      }
+    KafkaTracing.create[F](config).map(fromTracing[F])
+
+  private[otel4s] def fromTracing[F[_]: Temporal](tracing: KafkaTracing[F]): KafkaTracer[F] = new Impl(tracing)
 
   /** Creates a library-managed [[KafkaTracer]] from the implicit otel4s [[org.typelevel.otel4s.trace.TracerProvider]].
     *
@@ -477,19 +475,19 @@ object KafkaTracer {
     * Get the implicit context manager and tracer provider from the same otel4s instance. See [[create]] for how
     * producer acknowledgments preserve context.
     */
-  def resource[F[_]: Concurrent: TracerProvider: ContextManager](
+  def resource[F[_]: Temporal: TracerProvider: ContextManager](
       config: Config
   ): Resource[F, KafkaTracer[F]] =
     Resource.eval(create(config))
 
-  final private class Impl[F[_]: Concurrent: Tracer: ContextManager](config: Config) extends KafkaTracer[F] {
+  final private class Impl[F[_]: Temporal](tracing: KafkaTracing[F]) extends KafkaTracer[F] {
 
     override def producer[K: KafkaMessageKey, V](
         producer: KafkaProducer.WithSettings[F, K, V]
     ): TracedKafkaProducer[F, K, V] =
       new TracedKafkaProducer.Impl[F, K, V](
         producer,
-        config
+        tracing
       )
 
     override def consumer[K: KafkaMessageKey, V](
@@ -497,14 +495,14 @@ object KafkaTracer {
     ): TracedKafkaConsumer[F, K, V] =
       new TracedKafkaConsumer.Impl[F, K, V](
         consumer,
-        config
+        tracing
       )
 
     override def producerSpans(metadata: ProducerMetadata.Provider[F]): ProducerSpans[F] =
-      ProducerSpans[F](metadata, config)
+      ProducerSpans[F](tracing.producer(metadata))
 
     override def consumerSpans(metadata: ConsumerMetadata.Provider[F]): ConsumerSpans[F] =
-      ConsumerSpans[F](metadata, config)
+      ConsumerSpans[F](metadata, tracing.consumer)
 
   }
 

@@ -89,6 +89,7 @@ lazy val trace = project
       "version" -> version.value
     )
   )
+  .dependsOn(core % "compile->compile;test->test")
 
 lazy val site = project
   .in(file("modules/site"))
