@@ -169,3 +169,9 @@ Raw per-record send callbacks and actual poll intervals are hidden by the extern
 fs2-kafka API. Completing physical send/poll instrumentation requires hooks in that
 upstream implementation. This module preserves logical await timing until those hooks
 exist; it does not install an internal background await or infer physical completion.
+
+## Combining signals
+
+Use the [`KafkaTelemetry` facade](../getting-started/telemetry.md) to compose
+tracing and metrics through one operation lifecycle. Its metric configuration uses
+the same per-measurement policy as the standalone factory.

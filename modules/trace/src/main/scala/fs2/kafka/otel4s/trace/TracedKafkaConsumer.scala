@@ -221,9 +221,10 @@ object TracedKafkaConsumer {
       tracing: KafkaTracing[F]
   ) extends TracedKafkaConsumer[F, K, V] {
 
-    private val executor = new ConsumerOperationExecutor[F](
+    private val executor = ConsumerOperationExecutor.create[F](
       ConsumerMetadata.Provider.fromConsumer(underlying),
-      tracing.consumer
+      Some(tracing.consumer),
+      None
     )
 
     override val spans: ConsumerSpans[F] = ConsumerSpans.fromExecutor(executor)

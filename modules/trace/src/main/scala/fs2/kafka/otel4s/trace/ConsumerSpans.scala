@@ -216,7 +216,7 @@ object ConsumerSpans {
       metadata: ConsumerMetadata.Provider[F],
       tracing: ConsumerTracing[F]
   ): ConsumerSpans[F] =
-    fromExecutor(new ConsumerOperationExecutor(metadata, tracing))
+    fromExecutor(ConsumerOperationExecutor.create(metadata, Some(tracing), None))
 
   private[trace] def fromExecutor[F[_]](executor: ConsumerOperationExecutor[F]): ConsumerSpans[F] =
     new Impl(executor)

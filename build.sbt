@@ -60,6 +60,7 @@ lazy val root = tlCrossRootProject.aggregate(
   core,
   metrics,
   trace,
+  telemetry,
   site,
 )
 
@@ -113,6 +114,15 @@ lazy val metrics = project
   )
   .dependsOn(core % "compile->compile;test->test", trace % "test->compile")
 
+lazy val telemetry = project
+  .in(file("modules/telemetry"))
+  .settings(munitDependencies)
+  .settings(
+    name := "fs2-kafka-otel4s",
+    libraryDependencies += "org.typelevel" %% "otel4s-oteljava-testkit" % Versions.otel4s % Test,
+  )
+  .dependsOn(trace, metrics, core % "test->test")
+
 lazy val site = project
   .in(file("modules/site"))
   .enablePlugins(TypelevelSitePlugin)
@@ -137,4 +147,4 @@ lazy val site = project
       .site
       .internalJS(laika.ast.Path.Root / "assets" / "producer-spans.js"),
   )
-  .dependsOn(trace, metrics)
+  .dependsOn(telemetry)
