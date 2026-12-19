@@ -131,7 +131,7 @@ final class ConsumerSpansSuite extends KafkaTracingTestSupport {
                 )
               )
           )
-          assertExpected(
+          assertSpans(
             spans,
             TraceForestExpectation.unordered(
               root(SpanExpectation.internal("producer-root").scopeName("fs2.kafka.otel4s.tests")),
@@ -163,7 +163,7 @@ final class ConsumerSpansSuite extends KafkaTracingTestSupport {
         _ <- second.process(ConsumerRecord("topic", 0, 1L, "key", "other"))(IO.unit)
         spans <- testkit.finishedSpans
         _ <- IO(
-          assertExpected(
+          assertSpans(
             spans,
             TraceForestExpectation.unordered(
               root(
@@ -212,7 +212,7 @@ final class ConsumerSpansSuite extends KafkaTracingTestSupport {
         _ <- spans.process(record)(IO.unit)
         _ <- spans.process(committable)(IO.unit)
         finished <- testkit.finishedSpans
-      } yield assertExpected(
+      } yield assertSpans(
         finished,
         TraceForestExpectation.unordered(
           root(SpanExpectation.client("poll topic")),
@@ -261,7 +261,7 @@ final class ConsumerSpansSuite extends KafkaTracingTestSupport {
         finished <- testkit.finishedSpans
         _ <- IO {
           assertEquals(count, 1)
-          assertExpected(
+          assertSpans(
             finished,
             TraceForestExpectation.unordered(
               root(SpanExpectation.internal("source-one").scopeName("fs2.kafka.otel4s.tests")),
@@ -337,7 +337,7 @@ final class ConsumerSpansSuite extends KafkaTracingTestSupport {
         _ <- spans.processBatch(Chunk.singleton(record))(IO.unit)
         finished <- testkit.finishedSpans
       } yield {
-        assertExpected(
+        assertSpans(
           finished,
           TraceForestExpectation.unordered(
             root(
@@ -368,7 +368,7 @@ final class ConsumerSpansSuite extends KafkaTracingTestSupport {
         _ <- spans.processBatch(Chunk.singleton(record))(IO.unit)
         _ <- spans.process(record)(IO.unit)
         finished <- testkit.finishedSpans
-      } yield assertExpected(
+      } yield assertSpans(
         finished,
         TraceForestExpectation.unordered(root(SpanExpectation.consumer("process topic").scopeName("fs2.kafka")))
       )
@@ -413,7 +413,7 @@ final class ConsumerSpansSuite extends KafkaTracingTestSupport {
         assertEquals(emptyResult, "empty")
         assertEquals(noopBatch, "noop-batch")
         assertEquals(getCount, 1)
-        assertExpected(
+        assertSpans(
           finished,
           TraceForestExpectation.unordered(
             root(
@@ -487,7 +487,7 @@ final class ConsumerSpansSuite extends KafkaTracingTestSupport {
       } yield {
         assertEquals(error, Left(failure))
         val expected = root(SpanExpectation.consumer("process topic").status(StatusExpectation.error))
-        assertExpected(finished, TraceForestExpectation.unordered(expected, expected))
+        assertSpans(finished, TraceForestExpectation.unordered(expected, expected))
       }
     }
   }
@@ -543,7 +543,7 @@ final class ConsumerSpansSuite extends KafkaTracingTestSupport {
         assertEquals(context.offset, None)
         assertEquals(context.clientId, Some("client"))
         assertEquals(context.groupId, Some("group"))
-        assertExpected(
+        assertSpans(
           finished,
           TraceForestExpectation.unordered(
             root(
@@ -589,7 +589,7 @@ final class ConsumerSpansSuite extends KafkaTracingTestSupport {
         _ <- spans.commitOffsets(offsets)(IO.pure("done"))
         finished <- testkit.finishedSpans
       } yield {
-        assertExpected(
+        assertSpans(
           finished,
           TraceForestExpectation.unordered(
             root(
@@ -670,7 +670,7 @@ final class ConsumerSpansSuite extends KafkaTracingTestSupport {
       } yield {
         assertEquals(error, Left(failure))
         val expected = root(SpanExpectation.client("commit orders").status(StatusExpectation.error))
-        assertExpected(finished, TraceForestExpectation.unordered(expected, expected))
+        assertSpans(finished, TraceForestExpectation.unordered(expected, expected))
       }
     }
   }
@@ -723,7 +723,7 @@ final class ConsumerSpansSuite extends KafkaTracingTestSupport {
               )
             )
         )
-        assertExpected(
+        assertSpans(
           finished,
           TraceForestExpectation.unordered(root(SpanExpectation.internal("ambient")), expected, expected, expected)
         )
@@ -774,7 +774,7 @@ final class ConsumerSpansSuite extends KafkaTracingTestSupport {
         assertEquals(dispatched.sortBy(_._1), List("first" -> List(3L), "second" -> List(5L)))
         assertEquals(didFlush, true)
         val expected = root(SpanExpectation.client("commit orders"))
-        assertExpected(finished, TraceForestExpectation.unordered(expected, expected, expected))
+        assertSpans(finished, TraceForestExpectation.unordered(expected, expected, expected))
       }
     }
   }
@@ -845,7 +845,7 @@ final class ConsumerSpansSuite extends KafkaTracingTestSupport {
         assertEquals(failed, Left(failure))
         assertEquals(laterCount, 0)
         val expected = root(SpanExpectation.client("commit orders").status(StatusExpectation.error))
-        assertExpected(finished, TraceForestExpectation.unordered(expected, expected))
+        assertSpans(finished, TraceForestExpectation.unordered(expected, expected))
       }
     }
   }
@@ -877,7 +877,7 @@ final class ConsumerSpansSuite extends KafkaTracingTestSupport {
           .drain
         finished <- testkit.finishedSpans
       } yield {
-        assertExpected(
+        assertSpans(
           finished,
           TraceForestExpectation.unordered(
             root(
@@ -920,7 +920,7 @@ final class ConsumerSpansSuite extends KafkaTracingTestSupport {
       } yield {
         assertEquals(count, 6)
         val expected = root(SpanExpectation.client("commit orders"))
-        assertExpected(finished, TraceForestExpectation.unordered(expected, List.fill(5)(expected) *))
+        assertSpans(finished, TraceForestExpectation.unordered(expected, List.fill(5)(expected) *))
       }
     }
   }

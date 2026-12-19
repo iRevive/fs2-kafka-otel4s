@@ -139,7 +139,7 @@ final class KafkaPropagationSuite extends KafkaTracingTestSupport {
             testkit.appTracer.span("after-extraction").surround(IO.unit)
         }
         finished <- testkit.finishedSpans
-      } yield assertExpected(
+      } yield assertSpans(
         finished,
         TraceForestExpectation.unordered(
           root(
@@ -187,7 +187,7 @@ final class KafkaPropagationSuite extends KafkaTracingTestSupport {
               .getOrElse(fail("missing produced traceparent"))
 
             assertEquals(producedTraceparent, originalTraceparent)
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(

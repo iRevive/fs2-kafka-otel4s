@@ -88,7 +88,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
             assertEquals(produced.size, 1)
             assertEquals(produced.head.get.topic, "topic")
             assert(produced.head.get.headers.toChain.nonEmpty)
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -133,7 +133,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
             assertEquals(completionCount, 2)
             assertEquals(produced.size, 1)
             assertEquals(produced.head.get.topic, "topic-b")
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(SpanExpectation.producer("send topic-a").scopeName("fs2.kafka")),
@@ -176,7 +176,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
           _ <- tracedProducer.produce(ProducerRecords.one(ProducerRecord("topic", "key", "value"))).flatten
           spans <- testkit.finishedSpans
           _ <- IO {
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -238,7 +238,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
           producer <- testkit.tracedProducer(StubKafkaProducer.withResultMetadata[String, String](metadata), config)
           _ <- producer.produce(ProducerRecords.one(ProducerRecord("topic", "key", "value").withPartition(3))).flatten
           finished <- testkit.finishedSpans
-        } yield assertExpected(
+        } yield assertSpans(
           finished,
           TraceForestExpectation.unordered(
             root(
@@ -287,7 +287,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
             }
             assertEquals(traceparents.distinct.size, 2)
 
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(SpanExpectation.producer("create topic-a").scopeName("fs2.kafka")),
@@ -338,7 +338,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
           _ <- tracedProducer.produce(records).flatten
           spans <- testkit.finishedSpans
           _ <- IO {
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(SpanExpectation.producer("create topic").scopeName("fs2.kafka")),
@@ -385,7 +385,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
 
             assertEquals(produced.size, 3)
             assertEquals(traceparents.distinct.size, 1)
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -435,7 +435,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
             assertEquals(traceparents.head, existingTraceparent)
             assertNotEquals(traceparents(1), existingTraceparent)
             assertEquals(traceparents(1), traceparents(2))
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -489,7 +489,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
             }
 
             assertEquals(traceparents, List(firstTraceparent, secondTraceparent))
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -530,7 +530,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
             .flatten
           spans <- testkit.finishedSpans
           _ <- IO {
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(SpanExpectation.producer("send topic").scopeName("fs2.kafka"))
@@ -555,7 +555,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
           _ <- tracedProducer.produce(records).flatten
           spans <- testkit.finishedSpans
           _ <- IO {
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(SpanExpectation.producer("create topic-a").scopeName("fs2.kafka")),
@@ -606,7 +606,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
             .flatten
           spans <- testkit.finishedSpans
           _ <- IO {
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -640,7 +640,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
             .flatten
           spans <- testkit.finishedSpans
           _ <- IO {
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -697,7 +697,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
             .flatten
           spans <- testkit.finishedSpans
           _ <- IO {
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -738,7 +738,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
             .flatten
           spans <- testkit.finishedSpans
           _ <- IO {
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -771,7 +771,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
             .flatten
           spans <- testkit.finishedSpans
           _ <- IO {
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -820,7 +820,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
             .flatten
           spans <- testkit.finishedSpans
           _ <- IO {
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -864,7 +864,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
             .flatten
           spans <- testkit.finishedSpans
           _ <- IO {
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -905,7 +905,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
             .flatten
           spans <- testkit.finishedSpans
           _ <- IO {
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
@@ -940,7 +940,7 @@ final class KafkaProducerTracingSuite extends KafkaTracingTestSupport {
             .flatten
           spans <- testkit.finishedSpans
           _ <- IO {
-            assertExpected(
+            assertSpans(
               spans,
               TraceForestExpectation.unordered(
                 root(
