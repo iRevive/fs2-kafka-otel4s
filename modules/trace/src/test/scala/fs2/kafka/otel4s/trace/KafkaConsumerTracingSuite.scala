@@ -198,7 +198,86 @@ final class KafkaConsumerTracingSuite extends KafkaTracingTestSupport {
     }
   }
 
-  test("consumeChunkTraced skips owned commits when the batch callback errors or is canceled") {
+  test("consumeChunkTraced ends delivery before a blocked handler and processing before a failing commit") {
+    deliveryBoundaries(perRecord = false)
+  }
+
+  test("consumeRecordTraced ends delivery before a blocked handler and processing before a failing commit") {
+    deliveryBoundaries(perRecord = true)
+  }
+
+  test("consumeChunkTraced skips owned commits when the callback errors or is canceled") {
+    handlerFailure(perRecord = false)
+  }
+
+  test("consumeRecordTraced skips owned commits when the callback errors or is canceled") {
+    handlerFailure(perRecord = true)
+  }
+
+  private def deliveryBoundaries(perRecord: Boolean): IO[Unit] = {
+    KafkaTracerTestkit.create().use { testkit =>
+      val record = ConsumerRecord("topic", 0, 1L, "key", "value")
+      val failure = new RuntimeException("commit failed")
+      for {
+        started <- Deferred[IO, Unit]
+        release <- Deferred[IO, Unit]
+        committing <- Deferred[IO, Unit]
+        failCommit <- Deferred[IO, Unit]
+        committable = CommittableConsumerRecord(
+          record,
+          CommittableOffset(
+            new TopicPartition(record.topic, record.partition),
+            new OffsetAndMetadata(record.offset + 1L),
+            KafkaCommitter[IO](
+              _ => committing.complete(()) *> failCommit.get *> IO.raiseError[Unit](failure),
+              IO.raiseError(new AssertionError("unexpected metadata"))
+            )
+          )
+        )
+        traced <- testkit.tracedConsumer[String, String](StubKafkaConsumer.streaming(List(committable)))
+        handler = started.complete(()) *> release.get
+        fiber <- (if (perRecord) traced.consumeRecordTraced(_ => handler)
+                  else traced.consumeChunkTraced(_ => handler.as(CommitNow))).attempt.start
+        _ <- started.get
+        duringHandler <- testkit.finishedSpans
+        _ <- IO(
+          assertExpected(
+            duringHandler,
+            TraceForestExpectation.unordered(
+              root(SpanExpectation.client("poll topic").status(StatusExpectation.unset))
+            )
+          )
+        )
+        _ <- release.complete(())
+        _ <- committing.get
+        duringCommit <- testkit.finishedSpans
+        _ <- IO(
+          assertExpected(
+            duringCommit,
+            TraceForestExpectation.unordered(
+              root(SpanExpectation.client("poll topic").status(StatusExpectation.unset)),
+              root(SpanExpectation.consumer("process topic").status(StatusExpectation.unset))
+            )
+          )
+        )
+        _ <- failCommit.complete(())
+        result <- fiber.joinWithNever
+        finished <- testkit.finishedSpans
+      } yield {
+        assertEquals(result, Left(failure))
+        assertExpected(
+          finished,
+          TraceForestExpectation.unordered(
+            root(SpanExpectation.client("poll topic").status(StatusExpectation.unset)),
+            root(SpanExpectation.consumer("process topic").status(StatusExpectation.unset)),
+            root(SpanExpectation.client("commit topic").status(StatusExpectation.error))
+          )
+        )
+      }
+    }
+  }
+
+  private def handlerFailure(perRecord: Boolean): IO[Unit] = {
     KafkaTracerTestkit.create().use { testkit =>
       val record = ConsumerRecord("topic", 0, 1L, "key", "value")
       val failure = new RuntimeException("batch failed")
@@ -206,14 +285,17 @@ final class KafkaConsumerTracingSuite extends KafkaTracingTestSupport {
         errorCommits <- Ref[IO].of(0)
         errorConsumer = StubKafkaConsumer.streaming(List(committableRecord(record, errorCommits)))
         errorTraced <- testkit.tracedConsumer[String, String](errorConsumer)
-        error <- errorTraced.consumeChunkTraced(_ => IO.raiseError[CommitNow.type](failure)).attempt
+        error <- (if (perRecord) errorTraced.consumeRecordTraced(_ => IO.raiseError[Unit](failure))
+                  else errorTraced.consumeChunkTraced(_ => IO.raiseError[CommitNow.type](failure))).attempt
         commitsAfterError <- errorCommits.get
         cancelCommits <- Ref[IO].of(0)
         cancelConsumer = StubKafkaConsumer.streaming(List(committableRecord(record, cancelCommits)))
         cancelTraced <- testkit.tracedConsumer[String, String](cancelConsumer)
         started <- Deferred[IO, Unit]
         gate <- Deferred[IO, Unit]
-        fiber <- cancelTraced.consumeChunkTraced(_ => started.complete(()) *> gate.get.as(CommitNow)).start
+        handler = started.complete(()) *> gate.get
+        fiber <- (if (perRecord) cancelTraced.consumeRecordTraced(_ => handler)
+                  else cancelTraced.consumeChunkTraced(_ => handler.as(CommitNow))).start
         _ <- started.get
         _ <- fiber.cancel
         commitsAfterCancel <- cancelCommits.get
@@ -225,9 +307,9 @@ final class KafkaConsumerTracingSuite extends KafkaTracingTestSupport {
         assertExpected(
           finished,
           TraceForestExpectation.unordered(
-            root(SpanExpectation.client("poll topic").scopeName("fs2.kafka").status(StatusExpectation.error)),
+            root(SpanExpectation.client("poll topic").scopeName("fs2.kafka").status(StatusExpectation.unset)),
             root(SpanExpectation.consumer("process topic").scopeName("fs2.kafka").status(StatusExpectation.error)),
-            root(SpanExpectation.client("poll topic").scopeName("fs2.kafka").status(StatusExpectation.error)),
+            root(SpanExpectation.client("poll topic").scopeName("fs2.kafka").status(StatusExpectation.unset)),
             root(SpanExpectation.consumer("process topic").scopeName("fs2.kafka").status(StatusExpectation.error))
           )
         )
