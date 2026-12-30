@@ -103,7 +103,7 @@ final class TraceOperationSuite extends KafkaTracingTestSupport {
           OperationLifecycle
             .run(
               TraceOperation.observer[IO, Int](tracer.spanBuilder("operation"), updates).followedBy(slow)
-            )(now.set(12.seconds) *> IO.raiseError[Int](failure))(temporal)
+            )(now.set(12.seconds) *> IO.raiseError[Int](failure))(using temporal)
             .attempt
         }
         spans <- kit.finishedSpans

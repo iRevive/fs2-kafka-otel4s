@@ -180,7 +180,7 @@ final class KafkaMetricsClientSuite extends KafkaTelemetryTestSupport {
       for {
         now <- Ref.of[IO, FiniteDuration](10.seconds)
         temporal = TestTemporal(IO.pure(100.seconds), now.get)
-        metrics <- KafkaMetrics.create[IO](KafkaMetrics.Config.default)(temporal, mp)
+        metrics <- KafkaMetrics.create[IO](KafkaMetrics.Config.default)(using temporal, mp)
         record = ConsumerRecord("orders", 0, 1L, new OpaqueKey("one"), "value")
         raw = StubKafkaConsumer.streaming(List(StubKafkaConsumer.committableRecord(record)))
         consumer = metrics.consumer(raw)

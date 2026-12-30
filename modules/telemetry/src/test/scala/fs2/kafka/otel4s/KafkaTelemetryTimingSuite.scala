@@ -78,7 +78,7 @@ final class KafkaTelemetryTimingSuite extends KafkaTelemetryTestSupport {
           wall <- Ref.of[IO, FiniteDuration](100.seconds)
           temporal = TestTemporal(wall.get, now.get)
           telemetry <- KafkaTelemetry
-            .create[IO](KafkaTelemetry.Config.default.withTracing(tracing))(temporal, tp, mp, cm)
+            .create[IO](KafkaTelemetry.Config.default.withTracing(tracing))(using temporal, tp, mp, cm)
           work = wall.set(wallEnd) *> now.set(12.seconds) *> (outcome match {
             case "error"  => IO.raiseError[Int](failure)
             case "cancel" => IO.canceled *> IO.never[Int]

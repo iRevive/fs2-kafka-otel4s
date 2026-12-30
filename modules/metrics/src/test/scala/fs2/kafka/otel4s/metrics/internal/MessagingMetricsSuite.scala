@@ -106,7 +106,7 @@ final class MessagingMetricsSuite extends KafkaTelemetryTestSupport {
         fiber <- OperationLifecycle
           .run(metrics.observer[Int](operation, _ => Some(dimensions)))(
             work
-          )(temporal(state))
+          )(using temporal(state))
           .attempt
           .start
         _ <- started.get
@@ -233,7 +233,7 @@ final class MessagingMetricsSuite extends KafkaTelemetryTestSupport {
         calls <- Ref.of[IO, Int](0)
         await <- OperationLifecycle.deferred(metrics.observer[Int](KafkaOperation.Send, _ => Some(dimensions)))(
           IO.pure(calls.updateAndGet(_ + 1))
-        )(temporal(state))
+        )(using temporal(state))
         before <- testkit.collectMetrics
         _ <- IO(
           assert(!MetricExpectations.exists(before, MetricExpectation.name("messaging.client.operation.duration")))
@@ -277,7 +277,7 @@ final class MessagingMetricsSuite extends KafkaTelemetryTestSupport {
         }
         await <- OperationLifecycle.deferred(metrics.observer[Int](KafkaOperation.Send, _ => Some(dimensions)))(
           IO.pure(work)
-        )(temporal(state))
+        )(using temporal(state))
         slow <- await.start
         _ <- started.get
         fast <- await.attempt
@@ -349,7 +349,7 @@ final class MessagingMetricsSuite extends KafkaTelemetryTestSupport {
             case _              => IO.pure(42)
           })
           fiber <- OperationLifecycle
-            .run(observer)(work)(temporal(state))
+            .run(observer)(work)(using temporal(state))
             .attempt
             .start
           _ <- started.get
@@ -407,7 +407,7 @@ final class MessagingMetricsSuite extends KafkaTelemetryTestSupport {
             _ => throw failure
           )
           .followedBy(metrics.observer[Int](KafkaOperation.Send, _ => Some(dimensions)))
-        await <- OperationLifecycle.deferred(observer)(IO.pure(IO.pure(42)))(temporal(state))
+        await <- OperationLifecycle.deferred(observer)(IO.pure(IO.pure(42)))(using temporal(state))
         _ <- state.set((102.seconds, 12.seconds))
         first <- await.attempt
         second <- await
@@ -483,7 +483,7 @@ final class MessagingMetricsSuite extends KafkaTelemetryTestSupport {
           .followedBy(contextObserver)
         await <- testkit.contextManager.scope(submission)(
           OperationLifecycle
-            .deferred(observers)(IO.pure(IO.pure(42)))(temporal(state))
+            .deferred(observers)(IO.pure(IO.pure(42)))(using temporal(state))
         )
         _ <- state.set((102.seconds, 12.seconds))
         _ <- testkit.contextManager.scope(caller)((await *> observe("caller-restored")).start.flatMap(_.joinWithNever))

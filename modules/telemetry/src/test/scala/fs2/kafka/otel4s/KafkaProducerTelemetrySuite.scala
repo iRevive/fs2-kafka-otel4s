@@ -154,7 +154,7 @@ final class KafkaProducerTelemetrySuite extends KafkaTelemetryTestSupport {
           KafkaTelemetry.Config.default.withTracing(
             KafkaTracer.Config.default.withoutSendSpans
           )
-        )(temporal, tp, mp, cm)
+        )(using temporal, tp, mp, cm)
         tracer <- tp.get("caller")
         raw <- StubKafkaProducer.recorder[String, String]()
         await <- tracer.span("caller").surround(telemetry.producer(raw).produce(records))
