@@ -41,7 +41,7 @@ final class OperationObserverSuite extends CatsEffectSuite {
       inner = observer(value => completed.update(_ :+ value) *> state.set((1.second, 50.seconds)))
       result <- OperationLifecycle.run(outer.followedBy(inner))(
         state.set((500.seconds, 12.seconds)).as(42)
-      )(c)
+      )(using c)
       values <- completed.get
     } yield {
       val expected =
@@ -68,7 +68,7 @@ final class OperationObserverSuite extends CatsEffectSuite {
       started <- Deferred[IO, Unit]
       work = state.set((1.second, 13.seconds)) *> started.complete(()) *> workEffect
       fiber <- OperationLifecycle
-        .run(observer(value => completed.update(_ :+ value)))(work)(c)
+        .run(observer(value => completed.update(_ :+ value)))(work)(using c)
         .attempt
         .start
       _ <- started.get
@@ -91,7 +91,7 @@ final class OperationObserverSuite extends CatsEffectSuite {
       calls <- Ref.of[IO, Int](0)
       await <- OperationLifecycle.deferred(observer(value => completed.update(_ :+ value)))(
         state.set((500.seconds, 11.seconds)).as(calls.updateAndGet(_ + 1))
-      )(c)
+      )(using c)
       before <- completed.get
       _ <- state.set((1.second, 20.seconds))
       first <- await
